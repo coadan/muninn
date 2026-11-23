@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const sessionStoreSchemaVersion = 46
+const sessionStoreSchemaVersion = 47
 
 // The stored key binds the version to the table definitions, so an index built
 // from different DDL is rebuilt even when a change forgets the version bump.

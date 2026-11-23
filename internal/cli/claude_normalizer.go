@@ -173,6 +173,7 @@ func parseClaudeNormalizedSession(path string) (normalizedSession, error) {
 
 	session := normalizedSession{Provider: "claude", SourcePath: path}
 	calls := map[string]claudeCall{}
+	answered := map[string]bool{}
 	usageByMessage := map[string]claudeUsage{}
 	contextByMessage := map[string]int{}
 	completed := map[string]bool{}
@@ -259,6 +260,11 @@ func parseClaudeNormalizedSession(path string) (normalizedSession, error) {
 				if block.Type != "tool_use" {
 					continue
 				}
+				if _, replayed := calls[block.ID]; replayed && block.ID != "" {
+					// A resumed transcript can repeat earlier records later in
+					// the file; the call already happened once.
+					continue
+				}
 				toolRound++
 				call, event := claudeToolCallEvent(block, record.CWD, timestamp, toolRound)
 				background.rewriteCall(block, &call, &event)
@@ -325,6 +331,12 @@ func parseClaudeNormalizedSession(path string) (normalizedSession, error) {
 				}
 				if block.Type != "tool_result" {
 					continue
+				}
+				if block.ToolUseID != "" && answered[block.ToolUseID] {
+					continue // a replayed copy of a result already counted
+				}
+				if block.ToolUseID != "" {
+					answered[block.ToolUseID] = true
 				}
 				sequence++
 				call := calls[block.ToolUseID]

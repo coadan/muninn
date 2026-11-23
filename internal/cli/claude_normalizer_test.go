@@ -619,3 +619,39 @@ func mustJSON(t *testing.T, value any) json.RawMessage {
 	}
 	return raw
 }
+
+// A resumed transcript can repeat earlier assistant and user records later in
+// the same file. A tool call and its result happened once, so the replayed
+// copies must not become new events.
+func TestClaudeReplayedToolCallsAndResultsAreCountedOnce(t *testing.T) {
+	usage := map[string]any{"input_tokens": 1, "output_tokens": 1}
+	call := claudeFixtureAssistant(1, "msg_1", "tool_use", usage, claudeFixtureToolUse("t1", "Bash", map[string]any{"command": "ls"}))
+	result := claudeFixtureToolResult(2, "t1", true, "Exit code 1")
+	path := writeClaudeSessionFixture(t, t.TempDir(), "replayed", []any{
+		call, result,
+		claudeFixtureAssistant(3, "msg_2", "end_turn", usage, map[string]any{"type": "text", "text": "done"}),
+		// Replayed history.
+		call, result,
+		claudeFixtureAssistant(10, "msg_3", "tool_use", usage, claudeFixtureToolUse("t2", "Bash", map[string]any{"command": "ls"})),
+		claudeFixtureToolResult(11, "t2", false, "ok"),
+	})
+	session, err := parseClaudeNormalizedSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls, outputs, failed int
+	for _, event := range session.Events {
+		switch event.Kind {
+		case sessionEventToolCall:
+			calls++
+		case sessionEventToolOutput:
+			outputs++
+			if event.Failed {
+				failed++
+			}
+		}
+	}
+	if calls != 2 || outputs != 2 || failed != 1 {
+		t.Fatalf("calls=%d outputs=%d failed=%d want 2/2/1", calls, outputs, failed)
+	}
+}
