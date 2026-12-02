@@ -8,6 +8,7 @@ import (
 )
 
 const defaultSessionProvider = "codex"
+const allSessionProviders = "all"
 
 type sessionDiscovery struct {
 	Dirs            []string
@@ -125,7 +126,141 @@ func resolveSessionSource(name string) (sessionProvider, error) {
 }
 
 func sessionProviderFlagHelp() string {
-	return fmt.Sprintf("session provider (available: %s)", strings.Join(availableSessionProviders(), ", "))
+	return fmt.Sprintf("session provider (available: %s, %s)", strings.Join(availableSessionProviders(), ", "), allSessionProviders)
+}
+
+type resolvedProviderSource struct {
+	Provider  sessionProvider
+	Discovery sessionDiscovery
+	Metadata  map[string]normalizedSessionMetadata
+}
+
+func resolveSessionSources(name string) ([]sessionProvider, bool, error) {
+	normalized := strings.ToLower(strings.TrimSpace(name))
+	if normalized == allSessionProviders {
+		names := availableSessionProviders()
+		providers := make([]sessionProvider, 0, len(names))
+		for _, providerName := range names {
+			provider, err := resolveSessionSource(providerName)
+			if err != nil {
+				return nil, false, err
+			}
+			providers = append(providers, provider)
+		}
+		return providers, true, nil
+	}
+	provider, err := resolveSessionSource(name)
+	if err != nil {
+		return nil, false, err
+	}
+	return []sessionProvider{provider}, false, nil
+}
+
+func discoverProviderSources(
+	providers []sessionProvider,
+	explicitDir string,
+	includeArchived bool,
+	isAll bool,
+) ([]resolvedProviderSource, error) {
+	if isAll && strings.TrimSpace(explicitDir) != "" {
+		return nil, fmt.Errorf("--sessions-dir cannot be combined with --provider %s", allSessionProviders)
+	}
+	sources := make([]resolvedProviderSource, 0, len(providers))
+	var firstErr error
+	for _, provider := range providers {
+		discovery, err := provider.Discover(explicitDir, includeArchived)
+		if err != nil {
+			if !isAll {
+				return nil, err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		sources = append(sources, resolvedProviderSource{
+			Provider:  provider,
+			Discovery: discovery,
+			Metadata:  provider.Metadata(discovery),
+		})
+	}
+	if len(sources) == 0 {
+		if firstErr != nil {
+			return nil, fmt.Errorf("no local session providers available: %w", firstErr)
+		}
+		return nil, fmt.Errorf("no local session providers available")
+	}
+	return sources, nil
+}
+
+func analyzeMultiProviderSessions(
+	reportProvider string,
+	sources []resolvedProviderSource,
+	workspaceRoot string,
+	since, generatedAt time.Time,
+	taskFilter string,
+	ownership ownershipCatalog,
+) (codexSessionInsightsReport, error) {
+	var allDirs []string
+	for _, src := range sources {
+		allDirs = append(allDirs, src.Discovery.Dirs...)
+	}
+	report := newSessionInsightsReport(reportProvider, allDirs, workspaceRoot, since, generatedAt)
+	taskMap := map[string]*codexTaskInsights{}
+	for _, src := range sources {
+		report.Summary.FilesScanned += len(src.Discovery.Files)
+		report.Summary.FilesUnreadable += src.Discovery.FilesUnreadable
+		for _, path := range src.Discovery.Files {
+			session, err := src.Provider.NormalizeSession(path)
+			if err != nil {
+				report.Summary.FilesUnreadable++
+				continue
+			}
+			session.Provider = src.Provider.Name()
+			session.SourcePath = path
+			enrichNormalizedSession(&session, src.Metadata)
+			record, err := sessionRecordFromNormalized(session, workspaceRoot, since, generatedAt, ownership)
+			if err != nil {
+				report.Summary.FilesUnreadable++
+				continue
+			}
+			if record.CWD == "" || record.StartedAt.IsZero() {
+				continue
+			}
+			if taskFilter != "" && record.Task != taskFilter {
+				continue
+			}
+			addCodexSessionToReport(&report, taskMap, record)
+		}
+	}
+	finishSessionInsightsReport(&report, taskMap)
+	return report, nil
+}
+
+type multiProviderGuidanceSizer struct {
+	providers []sessionProvider
+}
+
+func (sizer multiProviderGuidanceSizer) Name() string { return allSessionProviders }
+func (sizer multiProviderGuidanceSizer) Discover(string, bool) (sessionDiscovery, error) {
+	return sessionDiscovery{}, nil
+}
+func (sizer multiProviderGuidanceSizer) NormalizeSession(string) (normalizedSession, error) {
+	return normalizedSession{}, nil
+}
+func (sizer multiProviderGuidanceSizer) Metadata(sessionDiscovery) map[string]normalizedSessionMetadata {
+	return nil
+}
+func (sizer multiProviderGuidanceSizer) GuidanceArtifactSizes(workspaceRoot string, ids []string) map[string]int64 {
+	merged := map[string]int64{}
+	for _, provider := range sizer.providers {
+		for id, tokens := range provider.GuidanceArtifactSizes(workspaceRoot, ids) {
+			if current, ok := merged[id]; !ok || tokens > current {
+				merged[id] = tokens
+			}
+		}
+	}
+	return merged
 }
 
 func availableSessionProviders() []string {

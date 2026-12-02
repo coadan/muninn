@@ -11,10 +11,67 @@ import (
 )
 
 func (store *sessionStore) analyze(ctx context.Context, provider string, sessionDirs []string, workspaceRoot string, since, generatedAt time.Time, taskFilter string, ownership ownershipCatalog, stats sessionRefreshStats, metadata ...map[string]normalizedSessionMetadata) (codexSessionInsightsReport, error) {
-	report := newSessionInsightsReport(provider, sessionDirs, workspaceRoot, since, generatedAt)
-	report.Summary.FilesScanned = stats.FilesScanned
-	report.Summary.FilesUnreadable = stats.FilesUnreadable
+	var meta map[string]normalizedSessionMetadata
+	if len(metadata) > 0 {
+		meta = metadata[0]
+	}
+	return store.analyzeProviders(ctx, provider, []indexedProviderQuery{{
+		Provider:    provider,
+		SessionDirs: sessionDirs,
+		Stats:       stats,
+		Metadata:    meta,
+	}}, workspaceRoot, since, generatedAt, taskFilter, ownership)
+}
 
+type indexedProviderQuery struct {
+	Provider    string
+	SessionDirs []string
+	Stats       sessionRefreshStats
+	Metadata    map[string]normalizedSessionMetadata
+}
+
+func (store *sessionStore) analyzeProviders(
+	ctx context.Context,
+	reportProvider string,
+	queries []indexedProviderQuery,
+	workspaceRoot string,
+	since, generatedAt time.Time,
+	taskFilter string,
+	ownership ownershipCatalog,
+) (codexSessionInsightsReport, error) {
+	var allDirs []string
+	for _, query := range queries {
+		allDirs = append(allDirs, query.SessionDirs...)
+	}
+	report := newSessionInsightsReport(reportProvider, allDirs, workspaceRoot, since, generatedAt)
+	taskMap := map[string]*codexTaskInsights{}
+	scopeKey := repositoryStoreScopeKey(workspaceRoot, ownership)
+	for _, query := range queries {
+		report.Summary.FilesScanned += query.Stats.FilesScanned
+		report.Summary.FilesUnreadable += query.Stats.FilesUnreadable
+		records, err := store.queryProviderSessions(ctx, query.Provider, query.SessionDirs, scopeKey, workspaceRoot, since, generatedAt, taskFilter, ownership, query.Metadata)
+		if err != nil {
+			return report, err
+		}
+		for _, record := range records {
+			addCodexSessionToReport(&report, taskMap, record)
+		}
+	}
+	finishSessionInsightsReport(&report, taskMap)
+	return report, nil
+}
+
+func (store *sessionStore) queryProviderSessions(
+	ctx context.Context,
+	provider string,
+	sessionDirs []string,
+	scopeKey string,
+	workspaceRoot string,
+	since, generatedAt time.Time,
+	taskFilter string,
+	ownership ownershipCatalog,
+	metadata map[string]normalizedSessionMetadata,
+) ([]codexSessionRecord, error) {
 	rows, err := store.db.QueryContext(ctx, `SELECT
 		sessions.id, sources.source_path, sessions.cwd,
 		sessions.model, sessions.reasoning_effort, sessions.agent_kind,
@@ -45,12 +102,12 @@ func (store *sessionStore) analyze(ctx context.Context, provider string, session
 		  AND events.occurred_at_ns <= ?
 		ORDER BY sessions.id, events.sequence`,
 		provider,
-		repositoryStoreScopeKey(workspaceRoot, ownership),
+		scopeKey,
 		since.UnixNano(),
 		generatedAt.UnixNano(),
 	)
 	if err != nil {
-		return report, fmt.Errorf("query indexed sessions: %w", err)
+		return nil, fmt.Errorf("query indexed sessions: %w", err)
 	}
 	defer rows.Close()
 
@@ -138,7 +195,7 @@ func (store *sessionStore) analyze(ctx context.Context, provider string, session
 			&inRepositoryScope,
 		)
 		if err != nil {
-			return report, fmt.Errorf("read indexed session event: %w", err)
+			return nil, fmt.Errorf("read indexed session event: %w", err)
 		}
 		if !pathInsideAnyRoot(sessionDirs, sourcePath) {
 			continue
@@ -189,24 +246,24 @@ func (store *sessionStore) analyze(ctx context.Context, provider string, session
 		session.Events = append(session.Events, event)
 	}
 	if err := rows.Err(); err != nil {
-		return report, fmt.Errorf("iterate indexed session events: %w", err)
+		return nil, fmt.Errorf("iterate indexed session events: %w", err)
 	}
 	if err := rows.Close(); err != nil {
-		return report, fmt.Errorf("close indexed session events: %w", err)
+		return nil, fmt.Errorf("close indexed session events: %w", err)
 	}
 	for sessionID, session := range sessions {
 		boundaries, err := store.analysisBoundaries(ctx, sessionID, since)
 		if err != nil {
-			return report, err
+			return nil, err
 		}
 		session.Events = append(boundaries, session.Events...)
 	}
 	sort.Slice(sessionOrder, func(i, j int) bool { return sessionOrder[i] < sessionOrder[j] })
-	taskMap := map[string]*codexTaskInsights{}
+	records := make([]codexSessionRecord, 0, len(sessionOrder))
 	for _, sessionID := range sessionOrder {
 		session := sessions[sessionID]
 		if len(metadata) > 0 {
-			enrichNormalizedSession(session, metadata[0])
+			enrichNormalizedSession(session, metadata)
 		}
 		record, err := sessionRecordFromNormalized(*session, workspaceRoot, since, generatedAt, ownership)
 		if err != nil || record.CWD == "" || record.StartedAt.IsZero() {
@@ -215,10 +272,9 @@ func (store *sessionStore) analyze(ctx context.Context, provider string, session
 		if taskFilter != "" && record.Task != taskFilter {
 			continue
 		}
-		addCodexSessionToReport(&report, taskMap, record)
+		records = append(records, record)
 	}
-	finishSessionInsightsReport(&report, taskMap)
-	return report, nil
+	return records, nil
 }
 
 func (store *sessionStore) analysisBoundaries(ctx context.Context, sessionID int64, since time.Time) ([]normalizedSessionEvent, error) {

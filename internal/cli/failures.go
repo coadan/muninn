@@ -106,13 +106,17 @@ func cmdFailures(root string, args []string) error {
 	if err != nil {
 		return fmt.Errorf("invalid --since value %q: %w", *sinceRaw, err)
 	}
-	source, err := resolveSessionSource(*providerName)
+	providers, isAllProviders, err := resolveSessionSources(*providerName)
 	if err != nil {
 		return err
 	}
-	discovery, err := source.Discover(*sessionsDir, *includeArchived)
+	sources, err := discoverProviderSources(providers, *sessionsDir, *includeArchived, isAllProviders)
 	if err != nil {
 		return err
+	}
+	reportProviderName := sources[0].Provider.Name()
+	if isAllProviders {
+		reportProviderName = allSessionProviders
 	}
 	resolvedRepoRoot, err := filepath.Abs(strings.TrimSpace(repoRoot))
 	if err != nil {
@@ -135,22 +139,24 @@ func cmdFailures(root string, args []string) error {
 		return err
 	}
 	defer store.Close()
-	if _, err := store.refresh(
-		context.Background(),
-		source.Name(),
-		discovery,
-		resolvedRepoRoot,
-		source,
-		ownership,
-		*forceRefresh,
-	); err != nil {
-		return err
+	for _, src := range sources {
+		if _, err := store.refresh(
+			context.Background(),
+			src.Provider.Name(),
+			src.Discovery,
+			resolvedRepoRoot,
+			src.Provider,
+			ownership,
+			*forceRefresh,
+		); err != nil {
+			return err
+		}
 	}
 	now := time.Now().UTC()
 	since := now.Add(-lookback)
 	timeline, err := store.ownedOperationFailures(
 		context.Background(),
-		source.Name(),
+		reportProviderName,
 		resolvedRepoRoot,
 		ownership,
 		since,
@@ -165,7 +171,7 @@ func cmdFailures(root string, args []string) error {
 	}
 	report := ownedOperationFailureReport{
 		SchemaVersion: codexSessionInsightsSchemaVersion,
-		Provider:      source.Name(),
+		Provider:      reportProviderName,
 		Repository:    filepath.Base(resolvedRepoRoot),
 		Since:         since,
 		Generated:     now,

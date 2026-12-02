@@ -92,15 +92,24 @@ func cmdAnalyze(root string, args []string) error {
 	if err != nil {
 		return err
 	}
-	source, err := resolveSessionSource(*providerName)
+	providers, isAllProviders, err := resolveSessionSources(*providerName)
 	if err != nil {
 		return err
 	}
-	discovery, err := source.Discover(*sessionsDir, *includeArchived)
+	sources, err := discoverProviderSources(providers, *sessionsDir, *includeArchived, isAllProviders)
 	if err != nil {
 		return err
 	}
-	sessionMetadata := source.Metadata(discovery)
+	reportProviderName := sources[0].Provider.Name()
+	var guidanceProvider sessionProvider = sources[0].Provider
+	if isAllProviders {
+		reportProviderName = allSessionProviders
+		activeProviders := make([]sessionProvider, 0, len(sources))
+		for _, src := range sources {
+			activeProviders = append(activeProviders, src.Provider)
+		}
+		guidanceProvider = multiProviderGuidanceSizer{providers: activeProviders}
+	}
 	resolvedRepoRoot, err := filepath.Abs(strings.TrimSpace(repoRoot))
 	if err != nil {
 		return fmt.Errorf("resolve --repo: %w", err)
@@ -138,15 +147,14 @@ func cmdAnalyze(root string, args []string) error {
 	var analyzeWindow func(time.Time, time.Time) (codexSessionInsightsReport, error)
 	if *noCache {
 		analyzeWindow = func(windowSince, windowUntil time.Time) (codexSessionInsightsReport, error) {
-			return analyzeProviderSessions(
-				source,
-				discovery,
+			return analyzeMultiProviderSessions(
+				reportProviderName,
+				sources,
 				resolvedRepoRoot,
 				windowSince,
 				windowUntil,
 				strings.TrimSpace(*taskFilter),
 				ownership,
-				sessionMetadata,
 			)
 		}
 	} else {
@@ -158,25 +166,38 @@ func cmdAnalyze(root string, args []string) error {
 		if *forceRefresh {
 			fmt.Fprintf(os.Stderr, "Refreshing Muninn index for %s...\n", filepath.Base(resolvedRepoRoot))
 		}
-		stats, err := store.refresh(context.Background(), source.Name(), discovery, resolvedRepoRoot, source, ownership, *forceRefresh)
-		if err != nil {
-			return err
+		queries := make([]indexedProviderQuery, 0, len(sources))
+		var combinedStats sessionRefreshStats
+		for _, src := range sources {
+			stats, err := store.refresh(context.Background(), src.Provider.Name(), src.Discovery, resolvedRepoRoot, src.Provider, ownership, *forceRefresh)
+			if err != nil {
+				return err
+			}
+			combinedStats.FilesScanned += stats.FilesScanned
+			combinedStats.FilesUnreadable += stats.FilesUnreadable
+			combinedStats.FilesIndexed += stats.FilesIndexed
+			combinedStats.FilesReused += stats.FilesReused
+			combinedStats.FilesPruned += stats.FilesPruned
+			queries = append(queries, indexedProviderQuery{
+				Provider:    src.Provider.Name(),
+				SessionDirs: src.Discovery.Dirs,
+				Stats:       stats,
+				Metadata:    src.Metadata,
+			})
 		}
 		if *forceRefresh {
-			fmt.Fprintln(os.Stderr, formatRefreshCompletion(stats))
+			fmt.Fprintln(os.Stderr, formatRefreshCompletion(combinedStats))
 		}
 		analyzeWindow = func(windowSince, windowUntil time.Time) (codexSessionInsightsReport, error) {
-			return store.analyze(
+			return store.analyzeProviders(
 				context.Background(),
-				source.Name(),
-				discovery.Dirs,
+				reportProviderName,
+				queries,
 				resolvedRepoRoot,
 				windowSince,
 				windowUntil,
 				strings.TrimSpace(*taskFilter),
 				ownership,
-				stats,
-				sessionMetadata,
 			)
 		}
 	}
@@ -184,8 +205,8 @@ func cmdAnalyze(root string, args []string) error {
 	if err != nil {
 		return err
 	}
-	refreshReportGuidanceSizes(&report, source, resolvedRepoRoot)
-	report.Provider = source.Name()
+	refreshReportGuidanceSizes(&report, guidanceProvider, resolvedRepoRoot)
+	report.Provider = reportProviderName
 	report.AnalysisScope = sessionAnalysisScope{
 		WindowKind:      windowKind,
 		LookbackSeconds: lookbackSeconds,
@@ -193,7 +214,7 @@ func cmdAnalyze(root string, args []string) error {
 		IncludeArchived: *includeArchived,
 		Focus:           normalizeTrendFocus(*focus),
 	}
-	report.Instructions = inspectRepositoryInstructions(resolvedRepoRoot, source.Name())
+	report.Instructions = inspectRepositoryInstructions(resolvedRepoRoot, reportProviderName)
 	report.Decretion = buildDecretionCandidates(report)
 	report.Findings = buildSessionFindings(report, config)
 	report.Findings, err = filterSessionFindings(report.Findings, *focus)
@@ -211,8 +232,8 @@ func cmdAnalyze(root string, args []string) error {
 		if err != nil {
 			return err
 		}
-		refreshReportGuidanceSizes(&previous, source, resolvedRepoRoot)
-		previous.Provider = source.Name()
+		refreshReportGuidanceSizes(&previous, guidanceProvider, resolvedRepoRoot)
+		previous.Provider = reportProviderName
 		previous.AnalysisScope = report.AnalysisScope
 		instructionBoundary := previousUntil
 		if windowKind == "since-commit" {
@@ -220,7 +241,7 @@ func cmdAnalyze(root string, args []string) error {
 		}
 		if historical, ok := inspectRepositoryInstructionsAt(
 			resolvedRepoRoot,
-			source.Name(),
+			reportProviderName,
 			instructionBoundary,
 		); ok {
 			previous.Instructions = historical

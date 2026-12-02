@@ -28,6 +28,13 @@ func (store *sessionStore) ownedOperationFailures(
 ) (ownedOperationFailureTimeline, error) {
 	repositoryRoot = filepath.Clean(repositoryRoot)
 	scopeKey := repositoryStoreScopeKey(repositoryRoot, ownership)
+	providerClause := "WHERE sources.provider = ?"
+	args := []any{}
+	if provider == allSessionProviders {
+		providerClause = "WHERE 1 = 1"
+	} else {
+		args = append(args, provider)
+	}
 	query := `SELECT
 		events.occurred_at_ns,
 		operation.value,
@@ -41,18 +48,17 @@ func (store *sessionStore) ownedOperationFailures(
 	JOIN sessions ON sessions.id = events.session_id
 	JOIN sources ON sources.id = sessions.source_id
 	JOIN json_each(events.owned_operations) AS operation
-	WHERE sources.provider = ?
+	` + providerClause + `
 	  AND sources.scope_key = ?
 	  AND events.in_repository_scope = 1
 	  AND events.failed = 1
 	  AND events.occurred_at_ns >= ?
 	  AND operation.value = ?`
-	args := []any{
-		provider,
+	args = append(args,
 		scopeKey,
 		since.UnixNano(),
 		operation,
-	}
+	)
 	if reason != "" {
 		query += "\n  AND events.failure_reason = ?"
 		args = append(args, reason)

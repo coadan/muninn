@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"time"
 )
 
@@ -26,6 +28,19 @@ func (store *sessionStore) refresh(ctx context.Context, provider string, discove
 		FilesUnreadable: discovery.FilesUnreadable,
 	}
 	scopeKey := repositoryStoreScopeKey(repositoryRoot, ownership)
+	type pendingSessionFile struct {
+		path    string
+		size    int64
+		mtimeNS int64
+	}
+	type parsedSessionFile struct {
+		pending  pendingSessionFile
+		session  normalizedSession
+		included bool
+		failed   bool
+	}
+
+	var pending []pendingSessionFile
 	for _, path := range discovery.Files {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -40,18 +55,22 @@ func (store *sessionStore) refresh(ctx context.Context, provider string, discove
 			stats.FilesReused++
 			continue
 		}
-		session, err := normalizer.NormalizeSession(path)
+		pending = append(pending, pendingSessionFile{
+			path:    path,
+			size:    info.Size(),
+			mtimeNS: info.ModTime().UnixNano(),
+		})
+	}
+
+	prepareFile := func(item pendingSessionFile) parsedSessionFile {
+		session, err := normalizer.NormalizeSession(item.path)
 		if err != nil {
-			stats.FilesUnreadable++
-			continue
+			return parsedSessionFile{pending: item, failed: true}
 		}
 		session.Provider = provider
-		session.SourcePath = path
+		session.SourcePath = item.path
 		if !normalizedSessionTouchesRepository(session, repositoryRoot) {
-			if err := store.replaceSession(ctx, scopeKey, session, info.Size(), info.ModTime().UnixNano(), false); err != nil {
-				return stats, err
-			}
-			continue
+			return parsedSessionFile{pending: item, session: session, included: false}
 		}
 		markRepositoryEventScope(&session, repositoryRoot)
 		for index := range session.Events {
@@ -81,10 +100,45 @@ func (store *sessionStore) refresh(ctx context.Context, provider string, discove
 			}
 			session.Events[index].CommandCandidates = nil
 		}
-		if err := store.replaceSession(ctx, scopeKey, session, info.Size(), info.ModTime().UnixNano(), true); err != nil {
+		return parsedSessionFile{pending: item, session: session, included: true}
+	}
+
+	parsed := make([]parsedSessionFile, len(pending))
+	workers := min(runtime.GOMAXPROCS(0), 8, len(pending))
+	if workers <= 1 {
+		for index, item := range pending {
+			parsed[index] = prepareFile(item)
+		}
+	} else {
+		jobs := make(chan int, len(pending))
+		for index := range pending {
+			jobs <- index
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for index := range jobs {
+					parsed[index] = prepareFile(pending[index])
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	for _, result := range parsed {
+		if result.failed {
+			stats.FilesUnreadable++
+			continue
+		}
+		if err := store.replaceSession(ctx, scopeKey, result.session, result.pending.size, result.pending.mtimeNS, result.included); err != nil {
 			return stats, err
 		}
-		stats.FilesIndexed++
+		if result.included {
+			stats.FilesIndexed++
+		}
 	}
 	if discovery.FilesUnreadable == 0 {
 		pruned, err := store.pruneMissingSources(ctx, provider, scopeKey, discovery.Files)
