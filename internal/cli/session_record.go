@@ -679,7 +679,7 @@ func recordContinuationState(pending map[string]int, event normalizedSessionEven
 		}
 		return
 	}
-	if !continuedOperationToolName(event.ToolName) || pending[context] == 0 {
+	if (!continuedOperationToolName(event.ToolName) && !isShellExecTool(event.ToolName)) || pending[context] == 0 {
 		return
 	}
 	pending[context]--

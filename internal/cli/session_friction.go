@@ -61,6 +61,9 @@ func recordProgressWait(record codexSessionRecord, event normalizedSessionEvent,
 	if event.CallOccurredAt.IsZero() || !event.OccurredAt.After(event.CallOccurredAt) {
 		return
 	}
+	if nonCommandWaitTool(event.ToolName) {
+		return
+	}
 	duration := event.OccurredAt.Sub(event.CallOccurredAt)
 	if duration < progressStallMinimum || event.OutputBytes > progressStallMaximumOutputBytes {
 		return
@@ -80,6 +83,16 @@ func recordProgressWait(record codexSessionRecord, event normalizedSessionEvent,
 		kind = "expected-wait"
 	}
 	touchSessionActivity(record.Activity, kind, context, event.OccurredAt)
+}
+
+func nonCommandWaitTool(toolName string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "apply_patch", "edit_file", "write_file", "read_file",
+		"update_focus", "update_steps", "ask_question", "send_message":
+		return true
+	default:
+		return false
+	}
 }
 
 func recordRapidContinuationPoll(record codexSessionRecord, event normalizedSessionEvent, ownedOperations []string) {

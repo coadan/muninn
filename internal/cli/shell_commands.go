@@ -238,7 +238,37 @@ func codexCombinedShellFamily(families map[string]struct{}) string {
 	return "other shell"
 }
 
+var shellHeredocStartPattern = regexp.MustCompile(`<<-?\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))`)
+
+func stripShellHeredocBodies(command string) string {
+	if !strings.Contains(command, "<<") || !strings.Contains(command, "\n") {
+		return command
+	}
+	lines := strings.Split(command, "\n")
+	out := make([]string, 0, len(lines))
+	var pendingDelimiters []string
+	for _, line := range lines {
+		if len(pendingDelimiters) > 0 {
+			if strings.TrimSpace(line) == pendingDelimiters[0] {
+				pendingDelimiters = pendingDelimiters[1:]
+			}
+			continue
+		}
+		out = append(out, line)
+		for _, match := range shellHeredocStartPattern.FindAllStringSubmatch(line, -1) {
+			for _, group := range match[1:] {
+				if group != "" {
+					pendingDelimiters = append(pendingDelimiters, group)
+					break
+				}
+			}
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 func codexShellCommandSegments(command string) [][]string {
+	command = stripShellHeredocBodies(command)
 	var segments [][]string
 	var tokens []string
 	var token strings.Builder
@@ -357,13 +387,13 @@ func codexShellSegmentFamily(tokens []string) string {
 		return "tests"
 	case "node", "deno", "bun":
 		for _, token := range lowerTokens[1:] {
-			if token == "-e" || token == "--eval" || token == "-p" || token == "--print" {
+			if token == "-e" || token == "--eval" || token == "-p" || token == "--print" || token == "-" || strings.HasPrefix(token, "<<") {
 				return "inline runtime"
 			}
 		}
 	case "python", "python3", "ruby":
 		for _, token := range lowerTokens[1:] {
-			if token == "-c" || token == "-e" {
+			if token == "-c" || token == "-e" || token == "-" || strings.HasPrefix(token, "<<") {
 				return "inline runtime"
 			}
 		}

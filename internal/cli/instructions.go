@@ -41,6 +41,9 @@ func inspectRepositoryInstructions(root, provider string) repositoryInstructionF
 			if path != root && ignoredInstructionDirectory(entry.Name()) {
 				return filepath.SkipDir
 			}
+			if rel, relErr := filepath.Rel(root, path); relErr == nil && ignoredInstructionPath(rel) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if !repositoryInstructionFileName(entry.Name(), provider) {
@@ -133,8 +136,12 @@ func inspectRepositoryInstructionsAt(
 }
 
 func ignoredInstructionPath(path string) bool {
-	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+	parts := strings.Split(filepath.ToSlash(path), "/")
+	for index, part := range parts {
 		if ignoredInstructionDirectory(part) {
+			return true
+		}
+		if part == ".claude" && index+1 < len(parts) && parts[index+1] == "worktrees" {
 			return true
 		}
 	}

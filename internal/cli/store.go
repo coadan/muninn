@@ -13,7 +13,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const sessionStoreSchemaVersion = 38
+const sessionStoreSchemaVersion = 39
 const sessionStoreBusyTimeout = 30 * time.Second
 
 type sessionStore struct {
@@ -90,6 +90,7 @@ func (store *sessionStore) initialize(ctx context.Context) error {
 			`DROP TABLE IF EXISTS events`,
 			`DROP TABLE IF EXISTS sessions`,
 			`DROP TABLE IF EXISTS sources`,
+			`VACUUM`,
 		} {
 			if _, err := store.db.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("rebuild Muninn session index: %w", err)

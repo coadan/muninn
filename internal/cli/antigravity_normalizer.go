@@ -14,6 +14,7 @@ import (
 var antigravityNonZeroExitPattern = regexp.MustCompile(`(?im)^command exited with code\s+[1-9][0-9]*\.?$`)
 var antigravityExitCodeOnePattern = regexp.MustCompile(`(?im)^command exited with code\s+1\.?$`)
 var antigravityBackgroundTaskIDPattern = regexp.MustCompile(`(?i)background task with task id:\s*([^\s]+)`)
+var antigravitySystemTaskFinishedPattern = regexp.MustCompile(`Task id "([^"]+)" finished with result:\s*`)
 
 type antigravityTranscriptStep struct {
 	StepIndex       int                   `json:"step_index"`
@@ -94,6 +95,47 @@ func parseAntigravityNormalizedSession(path string) (normalizedSession, error) {
 		}
 
 		switch step.Type {
+		case "SYSTEM_MESSAGE":
+			if taskID, resultBody, ok := parseAntigravitySystemTaskCompletion(step.Content); ok {
+				if descriptor, tracked := backgroundTasks[taskID]; tracked {
+					delete(backgroundTasks, taskID)
+					failed := antigravityToolOutputFailed("DONE", "", resultBody, descriptor.Name)
+					var diagnostic *normalizedDiagnosticObservation
+					if isHeimdalReportInvocation(descriptor.CommandCandidates) {
+						diagnostic = parseHeimdalDiagnosticObservation(resultBody)
+					}
+					reason := ""
+					failureContext := ""
+					if failed {
+						reason = antigravityToolFailureReason("", resultBody, descriptor.codexToolCallDescriptor)
+						failureContext = codexFailureContextLabel(descriptor.codexToolCallDescriptor)
+					}
+					sequence++
+					session.Events = append(session.Events, normalizedSessionEvent{
+						Sequence:                      sequence,
+						OccurredAt:                    timestamp,
+						Kind:                          sessionEventToolOutput,
+						ToolName:                      descriptor.Name,
+						Family:                        descriptor.Family,
+						Shape:                         descriptor.Shape,
+						ToolRound:                     descriptor.ToolRound,
+						CallOccurredAt:                descriptor.OccurredAt,
+						Failed:                        failed,
+						Truncated:                     antigravityToolOutputTruncated(resultBody, step.TruncatedFields),
+						OutputBytes:                   int64(len([]byte(resultBody))),
+						FailureReason:                 reason,
+						FailureContext:                failureContext,
+						SelectorDigests:               descriptor.SelectorDigests,
+						CommandCandidates:             descriptor.CommandCandidates,
+						OwnedOperations:               descriptor.OwnedOperations,
+						OperationAttributionAmbiguous: descriptor.OperationAttributionAmbiguous,
+						OperationContinues:            false,
+						Diagnostic:                    diagnostic,
+						WorkingDirectories:            descriptor.WorkingDirectories,
+					})
+				}
+			}
+
 		case "CHECKPOINT":
 			if step.InputTokens > 0 || step.CacheReadTokens > 0 || step.OutputTokens > 0 {
 				appendAntigravityTokenUsage(&session, &sequence, &cumulativeTokens, timestamp, step)
@@ -157,8 +199,10 @@ func parseAntigravityNormalizedSession(path string) (normalizedSession, error) {
 				outputAt = completedAt
 			}
 
-			continues := strings.EqualFold(step.Status, "RUNNING")
-			if taskID := antigravityBackgroundTaskID(body); taskID != "" {
+			continues := strings.EqualFold(step.Status, "RUNNING") &&
+				(isShellExecTool(descriptor.Name) || isContinuationPollTool(descriptor.Name))
+			if taskID := antigravityBackgroundTaskID(body); taskID != "" &&
+				(isShellExecTool(descriptor.Name) || isContinuationPollTool(descriptor.Name)) {
 				continues = true
 				if descriptor.Family != "" || len(descriptor.CommandCandidates) > 0 {
 					backgroundTasks[taskID] = descriptor
@@ -419,6 +463,22 @@ func antigravityBackgroundTaskID(body string) string {
 		return ""
 	}
 	return strings.TrimSpace(match[1])
+}
+
+func parseAntigravitySystemTaskCompletion(content string) (string, string, bool) {
+	loc := antigravitySystemTaskFinishedPattern.FindStringSubmatchIndex(content)
+	if len(loc) != 4 {
+		return "", "", false
+	}
+	taskID := strings.TrimSpace(content[loc[2]:loc[3]])
+	if taskID == "" {
+		return "", "", false
+	}
+	body := strings.TrimSpace(content[loc[1]:])
+	if end := strings.Index(body, "</SYSTEM_MESSAGE>"); end >= 0 {
+		body = strings.TrimSpace(body[:end])
+	}
+	return taskID, body, true
 }
 
 func antigravityToolOutputTruncated(body string, truncatedFields []string) bool {

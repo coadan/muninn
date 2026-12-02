@@ -77,6 +77,9 @@ func codexTaskName(workspaceRoot, cwd string) string {
 	if len(parts) >= 3 && parts[0] == ".workbench" && parts[1] == "worktrees" {
 		return parts[2]
 	}
+	if len(parts) >= 3 && parts[0] == ".claude" && parts[1] == "worktrees" {
+		return parts[2]
+	}
 	if len(parts) >= 3 && parts[0] == ".workbench" && parts[1] == "repos" {
 		return "(cached)/" + parts[2]
 	}
@@ -230,6 +233,33 @@ func codexToolFailureReason(statusText string) string {
 		strings.Contains(preview, "tests failed") ||
 		strings.Contains(preview, "test failed"):
 		return "test failure"
+	case strings.Contains(preview, "permission denied") ||
+		strings.Contains(preview, "operation not permitted") ||
+		strings.Contains(preview, "read-only file system"):
+		return "permission or sandbox error"
+	case strings.Contains(preview, "merge conflict") ||
+		strings.Contains(preview, "not a git repository") ||
+		strings.Contains(preview, "cannot lock ref") ||
+		strings.Contains(preview, "untracked working tree"):
+		return "git state or conflict"
+	case strings.Contains(preview, "panic:") ||
+		strings.Contains(preview, "segmentation fault") ||
+		strings.Contains(preview, "sigsegv") ||
+		strings.Contains(preview, "sigabrt") ||
+		strings.Contains(preview, "traceback (most recent call last)") ||
+		strings.Contains(preview, "assertion failed") ||
+		strings.Contains(preview, "assertionerror"):
+		return "runtime crash or panic"
+	case strings.Contains(preview, "compilation failed") ||
+		strings.Contains(preview, "failed to compile") ||
+		strings.Contains(preview, "undefined reference") ||
+		strings.Contains(preview, "syntax error") ||
+		strings.Contains(preview, "syntaxerror:") ||
+		strings.Contains(preview, "typeerror:") ||
+		strings.Contains(preview, "parse error") ||
+		strings.Contains(preview, "cannot find package") ||
+		strings.Contains(preview, "build failed"):
+		return "compile or build error"
 	default:
 		return "other non-zero exit"
 	}

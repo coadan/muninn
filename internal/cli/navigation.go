@@ -210,6 +210,8 @@ func repositoryTaskForTargetCandidates(candidates []string, cwd, repositoryRoot 
 			candidateTask = parts[1]
 		case len(parts) >= 3 && parts[0] == ".workbench" && parts[1] == "worktrees":
 			candidateTask = parts[2]
+		case len(parts) >= 3 && parts[0] == ".claude" && parts[1] == "worktrees":
+			candidateTask = parts[2]
 		}
 		if !ownedTaskLabelPattern.MatchString(candidateTask) {
 			continue
