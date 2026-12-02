@@ -16,9 +16,10 @@ show where the workflow is losing time, context, or money without retaining the
 prompts, messages, raw commands, raw output, paths, secrets, or provider session
 identifiers that produced it.
 
-> **Status:** Codex is the first supported session provider. The analysis,
-> storage, findings, and reporting model are provider-neutral so other harnesses
-> can add a discovery and normalization adapter without changing the core.
+> **Status:** Codex and Antigravity are supported session providers (`--provider codex`,
+> `--provider antigravity`, or `--provider all`). The analysis, storage, findings,
+> and reporting model are provider-neutral so other harnesses can add a discovery
+> and normalization adapter without changing the core.
 
 ## From session exhaust to an improvement decision
 
@@ -100,10 +101,17 @@ Install the CLI with Go:
 go install github.com/coadan/muninn/cmd/muninn@latest
 ```
 
-Then analyze the current repository's recent work:
+Then check your local setup and analyze the current repository's recent work:
 
 ```sh
-muninn analyze --repo . --since 24h
+muninn doctor
+muninn analyze --repo . --provider all --since 7d --format text
+```
+
+To scaffold a starter `.muninn.json` from detected build and test entrypoints:
+
+```sh
+muninn init --repo . --dry-run
 ```
 
 Use a day or week window when comparing an intervention with the immediately
@@ -114,9 +122,10 @@ muninn analyze --repo . --since 1d --compare previous
 muninn analyze --repo . --since 7d --compare previous
 ```
 
-The default output is a compact JSON report. Add `--details` for the full
-analytical maps. `muninn failures <tool-or-operation>` provides a bounded,
-separately attributed timeline when a configured operation needs diagnosis.
+The default output is a compact JSON report. Pass `--format text` for a concise
+terminal summary, or `--details` for the full JSON analytical maps.
+`muninn failures <tool-or-operation>` provides a bounded, separately attributed
+timeline when a configured operation needs diagnosis.
 
 ## Use evidence to improve the harness
 

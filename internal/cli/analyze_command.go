@@ -35,6 +35,7 @@ func cmdAnalyze(root string, args []string) error {
 	forceRefresh := fs.Bool("refresh", false, "re-index all discovered session files")
 	compare := fs.String("compare", "", "comparison cohort: previous")
 	detailsOutput := fs.Bool("details", false, "emit the full JSON report; with --operation, show all operation rows")
+	format := fs.String("format", "json", "output format: json or text")
 	focus := fs.String("focus", "", "filter findings: friction (broad), tooling, instructions, interface, structure, discovery, failures, loops, output, or quality")
 	operation := fs.String("operation", "", "show configured operations for one locally owned tool or exact tool/operation ID")
 	showUsage := setFlagSetUsage(
@@ -83,6 +84,13 @@ func cmdAnalyze(root string, args []string) error {
 	}
 	if *noCache && *forceRefresh {
 		return errors.New("--no-cache cannot be combined with --refresh")
+	}
+	outputFormat := strings.ToLower(strings.TrimSpace(*format))
+	if outputFormat != "json" && outputFormat != "text" {
+		return fmt.Errorf("unsupported --format value %q (must be json or text)", *format)
+	}
+	if outputFormat == "text" && strings.TrimSpace(*operation) != "" {
+		return errors.New("--format text cannot be combined with --operation")
 	}
 	outputSelection, err := resolveAnalyzeOutputSelection(
 		*detailsOutput,
@@ -267,6 +275,12 @@ func cmdAnalyze(root string, args []string) error {
 		encoder := json.NewEncoder(os.Stdout)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(drilldown)
+	}
+	if outputFormat == "text" {
+		if baseline != nil {
+			return writeComparisonTextReport(os.Stdout, *baseline, report)
+		}
+		return writeAnalysisTextReport(os.Stdout, report)
 	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")

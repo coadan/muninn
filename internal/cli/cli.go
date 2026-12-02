@@ -78,6 +78,10 @@ func cmdCodex(root string, args []string) error {
 		return cmdAnalyze(root, args[1:])
 	case "failures":
 		return cmdFailures(root, args[1:])
+	case "doctor":
+		return cmdDoctor(root, args[1:])
+	case "init":
+		return cmdInit(root, args[1:])
 	default:
 		return fmt.Errorf("unknown Muninn command: %s", args[0])
 	}
@@ -89,14 +93,17 @@ func printCodexHelp() {
 Usage:
   muninn analyze [flags]
   muninn failures <tool/operation> [flags]
+  muninn doctor [flags]
+  muninn init [flags]
 
 Available Commands:
   analyze   Analyze agent-session cost and friction for a repository
   failures  Inspect bounded failure events for one owned operation
+  doctor    Check detected local providers, config validity, and index status
+  init      Scaffold a starter .muninn.json for the repository
 
-Codex is the first session provider. The provider boundary is explicit so
-Claude Code and OpenCode adapters can be added later without changing the
-analysis/reporting core.
+Supported session providers: codex, antigravity, or all. The provider boundary
+is explicit so additional harnesses can be added without changing the core.
 
 Muninn skips prompts and messages. It scans tool calls locally for fixed,
 privacy-safe labels and output volume/status markers. It never prints prompts,
@@ -104,13 +111,14 @@ tool inputs, tool output, command text, absolute paths, or session identifiers.
 
 Examples:
   muninn
-  muninn analyze --repo .
-  muninn analyze --repo /path/to/repository --since 24h
+  muninn doctor
+  muninn init --repo . --dry-run
+  muninn analyze --repo . --format text
+  muninn analyze --repo . --provider antigravity --since 7d --format text
+  muninn analyze --repo . --provider all --since 7d
   muninn analyze --repo . --since 1d --compare previous
-  muninn analyze --repo . --since-commit HEAD~3
   muninn analyze --repo . --since-commit HEAD~3 --compare previous
   muninn analyze --repo . --task my-worktree
-  muninn analyze --repo . --since 14d --include-archived
   muninn analyze --repo . --since 24h --operation repository-cli
   muninn analyze --repo . --focus structure
   muninn analyze --repo . --details
