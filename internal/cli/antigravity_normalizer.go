@@ -90,7 +90,7 @@ func parseAntigravityNormalizedSession(path string) (normalizedSession, error) {
 			continue
 		}
 		if session.Model == "" && strings.TrimSpace(step.Model) != "" {
-			session.Model = normalizedProviderLabel(step.Model)
+			session.Model, session.ReasoningEffort = parseAntigravityModelEffort(step.Model)
 		}
 
 		switch step.Type {

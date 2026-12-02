@@ -16,7 +16,10 @@ func (store *sessionStore) analyze(ctx context.Context, provider string, session
 	report.Summary.FilesUnreadable = stats.FilesUnreadable
 
 	rows, err := store.db.QueryContext(ctx, `SELECT
-		sessions.id, sources.source_path, sessions.cwd, events.sequence,
+		sessions.id, sources.source_path, sessions.cwd,
+		sessions.model, sessions.reasoning_effort, sessions.agent_kind,
+		sessions.lineage_key, sessions.parent_lineage_key, sessions.spawn_status,
+		events.sequence,
 		events.occurred_at_ns, events.kind, events.tool_name, events.family,
 		events.shape, events.nested_tool_context, events.first_family,
 		events.last_family, events.tool_round,
@@ -58,6 +61,12 @@ func (store *sessionStore) analyze(ctx context.Context, provider string, session
 			sessionID                     int64
 			sourcePath                    string
 			cwd                           string
+			model                         string
+			reasoningEffort               string
+			agentKind                     string
+			lineageKey                    string
+			parentLineageKey              string
+			spawnStatus                   string
 			event                         normalizedSessionEvent
 			occurredAtNS                  int64
 			callOccurredAtNS              int64
@@ -83,6 +92,12 @@ func (store *sessionStore) analyze(ctx context.Context, provider string, session
 			&sessionID,
 			&sourcePath,
 			&cwd,
+			&model,
+			&reasoningEffort,
+			&agentKind,
+			&lineageKey,
+			&parentLineageKey,
+			&spawnStatus,
 			&event.Sequence,
 			&occurredAtNS,
 			&event.Kind,
@@ -130,7 +145,17 @@ func (store *sessionStore) analyze(ctx context.Context, provider string, session
 		}
 		session := sessions[sessionID]
 		if session == nil {
-			session = &normalizedSession{Provider: provider, SourcePath: sourcePath, CWD: cwd}
+			session = &normalizedSession{
+				Provider:         provider,
+				SourcePath:       sourcePath,
+				CWD:              cwd,
+				Model:            model,
+				ReasoningEffort:  reasoningEffort,
+				AgentKind:        agentKind,
+				LineageKey:       lineageKey,
+				ParentLineageKey: parentLineageKey,
+				SpawnStatus:      spawnStatus,
+			}
 			sessions[sessionID] = session
 			sessionOrder = append(sessionOrder, sessionID)
 		}

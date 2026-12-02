@@ -228,7 +228,19 @@ func (store *sessionStore) replaceSession(
 		}
 		return nil
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO sessions(source_id, cwd) VALUES(?, ?)`, sourceID, session.CWD)
+	result, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO sessions(source_id, cwd, model, reasoning_effort, agent_kind, lineage_key, parent_lineage_key, spawn_status)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		sourceID,
+		session.CWD,
+		session.Model,
+		session.ReasoningEffort,
+		session.AgentKind,
+		session.LineageKey,
+		session.ParentLineageKey,
+		session.SpawnStatus,
+	)
 	if err != nil {
 		return fmt.Errorf("insert indexed session: %w", err)
 	}

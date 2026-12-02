@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"bufio"
-	"bytes"
 	"database/sql"
 	"encoding/json"
 	"net/url"
@@ -36,27 +34,24 @@ var antigravitySummaryCache = struct {
 
 func antigravitySessionMetadata(discovery sessionDiscovery) map[string]normalizedSessionMetadata {
 	dbPath := findAntigravitySummariesDB(discovery.Dirs)
-	var summaries map[string]antigravityConversationSummary
-	if dbPath != "" {
-		summaries = loadAntigravitySummariesMap(dbPath)
+	if dbPath == "" {
+		return nil
+	}
+	summaries := loadAntigravitySummariesMap(dbPath)
+	if len(summaries) == 0 {
+		return nil
 	}
 	metadata := map[string]normalizedSessionMetadata{}
 	for _, path := range discovery.Files {
-		var entry normalizedSessionMetadata
-		hasEntry := false
-		if conversationID := antigravityConversationIDFromPath(path); conversationID != "" {
-			if summary, ok := summaries[conversationID]; ok {
-				entry = antigravityMetadataFromSummary(summary)
-				hasEntry = true
-			}
+		conversationID := antigravityConversationIDFromPath(path)
+		if conversationID == "" {
+			continue
 		}
-		if model := readAntigravityTranscriptModel(path); model != "" {
-			entry.Model = model
-			hasEntry = true
+		summary, ok := summaries[conversationID]
+		if !ok {
+			continue
 		}
-		if hasEntry {
-			metadata[filepath.Clean(path)] = entry
-		}
+		metadata[filepath.Clean(path)] = antigravityMetadataFromSummary(summary)
 	}
 	if len(metadata) == 0 {
 		return nil
@@ -64,27 +59,19 @@ func antigravitySessionMetadata(discovery sessionDiscovery) map[string]normalize
 	return metadata
 }
 
-func readAntigravityTranscriptModel(path string) string {
-	file, err := os.Open(path)
-	if err != nil {
-		return ""
+func parseAntigravityModelEffort(raw string) (string, string) {
+	label := normalizedProviderLabel(raw)
+	if label == "(unknown)" {
+		return label, ""
 	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 16*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if !bytes.Contains(line, []byte(`"model"`)) {
-			continue
-		}
-		var step struct {
-			Model string `json:"model"`
-		}
-		if json.Unmarshal(line, &step) == nil && strings.TrimSpace(step.Model) != "" {
-			return normalizedProviderLabel(step.Model)
+	lower := strings.ToLower(label)
+	for _, effort := range []string{"xhigh", "high", "medium", "low"} {
+		suffix := "-" + effort
+		if strings.HasSuffix(lower, suffix) && len(label) > len(suffix) {
+			return label[:len(label)-len(suffix)], effort
 		}
 	}
-	return ""
+	return label, ""
 }
 
 func antigravityMetadataFromSummary(summary antigravityConversationSummary) normalizedSessionMetadata {

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"os"
@@ -321,9 +322,47 @@ func TestAntigravityNormalizerAndAnalysisEndToEnd(t *testing.T) {
 	if report.Summary.ToolMetricsByName["read_file"].TruncatedCalls != 1 {
 		t.Fatalf("expected 1 truncated read_file call, got %v", report.Summary.ToolMetricsByName["read_file"])
 	}
-	rootMeta := metadata[filepath.Clean(filepath.Join(rootLogs, "transcript_full.jsonl"))]
-	if rootMeta.Model != "gemini-4-neon-medium" {
-		t.Fatalf("expected metadata model gemini-4-neon-medium, got %q", rootMeta.Model)
+	// Verify SQLite index persists Model, ReasoningEffort, AgentKind, and LineageKey
+	// without needing provider.Metadata() to re-open transcripts.
+	store, err := openSessionStore(filepath.Join(t.TempDir(), "muninn.db"))
+	if err != nil {
+		t.Fatalf("openSessionStore: %v", err)
+	}
+	defer store.Close()
+	ownership := newOwnershipCatalog(nil)
+	stats, err := store.refresh(context.Background(), provider.Name(), discovery, repoRoot, provider, ownership, false)
+	if err != nil {
+		t.Fatalf("store.refresh: %v", err)
+	}
+	indexed, err := store.analyze(
+		context.Background(),
+		provider.Name(),
+		discovery.Dirs,
+		repoRoot,
+		base.Add(-time.Minute),
+		base.Add(time.Minute),
+		"",
+		ownership,
+		stats,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("store.analyze: %v", err)
+	}
+	if indexed.Delegation.SubagentSessions != 1 {
+		t.Fatalf("expected indexed subagent sessions = 1, got %d", indexed.Delegation.SubagentSessions)
+	}
+	if len(indexed.Profiles.Profiles) != 2 {
+		t.Fatalf("expected 2 indexed profiles (root medium + subagent high), got %+v", indexed.Profiles.Profiles)
+	}
+	foundRootProfile := false
+	for _, p := range indexed.Profiles.Profiles {
+		if p.AgentKind == "root" && p.Model == "gemini-4-neon" && p.ReasoningEffort == "medium" {
+			foundRootProfile = true
+		}
+	}
+	if !foundRootProfile {
+		t.Fatalf("expected root profile gemini-4-neon/medium from SQLite index, got %+v", indexed.Profiles.Profiles)
 	}
 }
 
