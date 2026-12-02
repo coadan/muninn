@@ -171,7 +171,7 @@ type downstreamQualityTracker struct {
 }
 
 func (tracker *downstreamQualityTracker) observe(event normalizedSessionEvent, operations []string) {
-	if event.Kind == sessionEventToolCall && event.ToolName == "apply_patch" {
+	if event.Kind == sessionEventToolCall && isEditTool(event.ToolName) {
 		tracker.observeEdit(event)
 		return
 	}
@@ -435,7 +435,7 @@ func (tracker *downstreamQualityTracker) preDeliveryCheck(name string) downstrea
 }
 
 func (tracker *deliveryReworkTracker) observe(event normalizedSessionEvent, operations []string) {
-	if event.Kind == sessionEventToolCall && event.ToolName == "apply_patch" {
+	if event.Kind == sessionEventToolCall && isEditTool(event.ToolName) {
 		tracker.observeEdit(event)
 		return
 	}
@@ -925,7 +925,7 @@ func deliveryOperation(event normalizedSessionEvent, operations []string) bool {
 }
 
 func reviewStart(event normalizedSessionEvent, operations []string) bool {
-	if event.Kind != sessionEventToolCall || event.ToolName == "wait" || event.ToolName == "write_stdin" {
+	if event.Kind != sessionEventToolCall || isContinuationPollTool(event.ToolName) {
 		return false
 	}
 	if event.Family == "review" {
@@ -1215,7 +1215,7 @@ func (episode *codexTaskEpisode) phaseForToolCall(
 	if episode.delivered && reviewStart(event, operations) {
 		episode.reworkActive = true
 	}
-	if episode.delivered && event.ToolName == "apply_patch" && !episode.reworkActive {
+	if episode.delivered && isEditTool(event.ToolName) && !episode.reworkActive {
 		episode.editSinceDelivery = true
 	}
 	if episode.reworkActive {
@@ -1224,7 +1224,7 @@ func (episode *codexTaskEpisode) phaseForToolCall(
 	if delegationOperation(event) {
 		return "delegation"
 	}
-	if event.ToolName == "apply_patch" {
+	if isEditTool(event.ToolName) {
 		return "editing"
 	}
 	if verificationOperation(event, operations) {

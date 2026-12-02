@@ -39,7 +39,7 @@ func (state *searchBurstState) observeCall(
 	search := event.FirstFamily == "search" || event.LastFamily == "search" ||
 		oneOperationHasKind(operations, ownership, "search")
 	read := event.FirstFamily == "file reads" || event.LastFamily == "file reads"
-	edit := event.ToolName == "apply_patch"
+	edit := isEditTool(event.ToolName)
 	if search {
 		target := searchBurstTarget(event, operations, ownership)
 		if !state.active {

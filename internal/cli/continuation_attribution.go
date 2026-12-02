@@ -9,7 +9,7 @@ func withoutContinuationCallAttribution(event normalizedSessionEvent) normalized
 		event.Family == "" ||
 		event.FirstFamily != "" ||
 		event.LastFamily != "" ||
-		(event.ToolName != "write_stdin" && event.ToolName != "wait" && event.ToolName != "exec") {
+		!continuedOperationToolName(event.ToolName) {
 		return event
 	}
 	event.Family = ""

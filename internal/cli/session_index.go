@@ -56,7 +56,7 @@ func (store *sessionStore) refresh(ctx context.Context, provider string, discove
 		markRepositoryEventScope(&session, repositoryRoot)
 		for index := range session.Events {
 			eventCWD := eventRepositoryWorkingDirectory(session.Events[index], session.CWD, repositoryRoot)
-			if session.Events[index].ToolName == "apply_patch" {
+			if isEditTool(session.Events[index].ToolName) {
 				if session.Events[index].OperationTask == "" {
 					session.Events[index].OperationTask = repositoryTaskForTargetCandidates(
 						session.Events[index].TargetCandidates,

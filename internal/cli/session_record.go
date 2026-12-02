@@ -146,7 +146,7 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 		}
 		lastEventKind = event.Kind
 		if event.Kind == sessionEventToolCall && len(event.Targets) == 0 {
-			if event.ToolName == "apply_patch" {
+			if isEditTool(event.ToolName) {
 				if event.OperationTask == "" {
 					event.OperationTask = repositoryTaskForTargetCandidates(
 						event.TargetCandidates,
@@ -332,7 +332,7 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 			}
 			for _, target := range event.Targets {
 				metrics := record.ReadTargets[target]
-				if event.ToolName == "apply_patch" {
+				if isEditTool(event.ToolName) {
 					record.EditTargets[target]++
 					touchSessionActivity(record.Activity, "edit", target, event.OccurredAt)
 				} else {
@@ -341,7 +341,7 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 				if previousCommand.LastFamily == "search" && previousCommandRound == event.ToolRound-1 {
 					metrics.SearchReadLoops++
 				}
-				if event.ToolName != "apply_patch" {
+				if !isEditTool(event.ToolName) {
 					record.ReadTargets[target] = metrics
 					touchSessionActivity(record.Activity, "read", target, event.OccurredAt)
 				}
@@ -686,12 +686,7 @@ func recordContinuationState(pending map[string]int, event normalizedSessionEven
 }
 
 func continuedOperationToolName(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "exec", "wait", "write_stdin":
-		return true
-	default:
-		return false
-	}
+	return isContinuationPollTool(name) || strings.EqualFold(strings.TrimSpace(name), "exec")
 }
 
 func ownedOperationTask(event normalizedSessionEvent, ownership ownershipCatalog, fallback string) string {

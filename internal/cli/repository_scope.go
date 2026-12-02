@@ -66,7 +66,7 @@ func eventRepositoryScope(
 	if event.Kind != sessionEventToolCall {
 		return false, false
 	}
-	if event.ToolName == "apply_patch" && len(event.TargetCandidates) > 0 {
+	if isEditTool(event.ToolName) && len(event.TargetCandidates) > 0 {
 		sawAbsolute := false
 		for _, target := range event.TargetCandidates {
 			if !filepath.IsAbs(target) {
@@ -81,7 +81,7 @@ func eventRepositoryScope(
 			return false, true
 		}
 	}
-	if event.ToolName == "exec" || event.ToolName == "exec_command" {
+	if isShellExecTool(event.ToolName) {
 		matches, err := pathInsideRoot(repositoryRoot, sessionCWD)
 		return err == nil && matches, true
 	}

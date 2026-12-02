@@ -356,7 +356,8 @@ func nonemptyProfileLabel(value, fallback string) string {
 func delegationToolName(name string) bool {
 	name = name[strings.LastIndex(name, ".")+1:]
 	switch name {
-	case "spawn_agent", "followup_task", "send_message", "wait_agent", "interrupt_agent", "list_agents":
+	case "spawn_agent", "followup_task", "send_message", "wait_agent", "interrupt_agent", "list_agents",
+		"invoke_subagent", "manage_subagents", "define_subagent", "swarm":
 		return true
 	default:
 		return false

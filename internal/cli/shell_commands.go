@@ -21,7 +21,10 @@ func codexShellCommandAnalysis(toolName, arguments, input string) (string, strin
 }
 
 func codexShellCommandDetails(toolName, arguments, input string) (string, string, string, string) {
-	commands := codexShellCommands(toolName, arguments, input)
+	return shellCommandDetails(codexShellCommands(toolName, arguments, input))
+}
+
+func shellCommandDetails(commands []string) (string, string, string, string) {
 	if len(commands) == 0 {
 		return "", "", "", ""
 	}

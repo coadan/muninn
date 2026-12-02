@@ -96,8 +96,17 @@ var codexSessionProvider = sessionProviderAdapter{
 	guidanceSizes: codexGuidanceArtifactSizes,
 }
 
+var antigravitySessionProvider = sessionProviderAdapter{
+	name:          "antigravity",
+	discover:      discoverAntigravitySessionSource,
+	normalize:     parseAntigravityNormalizedSession,
+	metadata:      antigravitySessionMetadata,
+	guidanceSizes: antigravityGuidanceArtifactSizes,
+}
+
 var sessionProviders = map[string]sessionProviderAdapter{
-	"codex": codexSessionProvider,
+	"antigravity": antigravitySessionProvider,
+	"codex":       codexSessionProvider,
 }
 
 func resolveSessionSource(name string) (sessionProvider, error) {

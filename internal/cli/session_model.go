@@ -1,6 +1,9 @@
 package cli
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	sessionEventToolCall   = "tool_call"
@@ -71,4 +74,31 @@ type normalizedGuidanceArtifact struct {
 	Kind            string `json:"kind"`
 	ID              string `json:"id"`
 	EstimatedTokens int64  `json:"estimatedTokens,omitempty"`
+}
+
+func isEditTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "apply_patch", "edit_file", "write_file":
+		return true
+	default:
+		return false
+	}
+}
+
+func isShellExecTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "exec", "exec_command", "run_command":
+		return true
+	default:
+		return false
+	}
+}
+
+func isContinuationPollTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "wait", "write_stdin", "manage_task":
+		return true
+	default:
+		return false
+	}
 }

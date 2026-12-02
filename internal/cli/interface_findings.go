@@ -75,7 +75,8 @@ func buildAgentInterfaceFindings(
 
 	if summary.InlineOrchestrationCalls > 0 {
 		title := "long inline code is carrying orchestration inside a tool call"
-		if summary.InlineOrchestrationByTool["exec_command"].Calls > 0 {
+		if summary.InlineOrchestrationByTool["exec_command"].Calls > 0 ||
+			summary.InlineOrchestrationByTool["run_command"].Calls > 0 {
 			title = "very long CLI input is rebuilding an inspection workflow"
 		}
 		if summary.InlineOrchestrationCalls >= 2 {

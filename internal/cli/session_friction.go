@@ -114,7 +114,7 @@ func rapidPollContext(event normalizedSessionEvent, ownedOperations []string) st
 
 func continuationPollSurface(event normalizedSessionEvent) string {
 	switch strings.ToLower(strings.TrimSpace(event.ToolName)) {
-	case "wait", "write_stdin":
+	case "wait", "write_stdin", "manage_task":
 		return strings.ToLower(strings.TrimSpace(event.ToolName))
 	}
 	if !strings.EqualFold(strings.TrimSpace(event.ToolName), "exec") {

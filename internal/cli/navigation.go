@@ -14,8 +14,12 @@ var codexNestedToolCallPattern = regexp.MustCompile(`\btools\.([A-Za-z_][A-Za-z0
 var guidanceArtifactIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
 func codexReadTargetCandidates(toolName, arguments, input string) []string {
+	return readTargetCandidatesFromCommands(codexShellCommands(toolName, arguments, input))
+}
+
+func readTargetCandidatesFromCommands(commands []string) []string {
 	var candidates []string
-	for _, command := range codexShellCommands(toolName, arguments, input) {
+	for _, command := range commands {
 		for _, segment := range codexShellCommandSegments(command) {
 			tokens := unwrapShellTokens(segment)
 			if len(tokens) == 0 {

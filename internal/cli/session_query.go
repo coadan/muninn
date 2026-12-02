@@ -218,7 +218,7 @@ func (store *sessionStore) analysisBoundaries(ctx context.Context, sessionID int
 		 WHERE session_id = ? AND occurred_at_ns < ?
 		   AND (
 		     working_directories <> '[]'
-		     OR (kind = 'tool_call' AND tool_name IN ('exec', 'exec_command'))
+		     OR (kind = 'tool_call' AND tool_name IN ('exec', 'exec_command', 'run_command'))
 		   )
 		 ORDER BY sequence DESC LIMIT 1`,
 	}

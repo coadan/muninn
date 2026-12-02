@@ -23,7 +23,7 @@ func (state *verificationEscalationState) observeCall(
 	operations []string,
 	ownership ownershipCatalog,
 ) {
-	if event.ToolName == "apply_patch" {
+	if isEditTool(event.ToolName) {
 		state.failedBroad = ""
 		state.failedRound = 0
 		return
