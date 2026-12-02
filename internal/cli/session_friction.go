@@ -157,7 +157,10 @@ func expectedProgressWait(event normalizedSessionEvent, ownedOperations []string
 		return true
 	}
 	for _, operation := range ownedOperations {
+		kind := ownership.operationKind(operation)
 		if ownership.operationWaitExpected(operation) ||
+			kind == "verification-broad" ||
+			kind == "verification-focused" ||
 			operation == "bwb/comments" ||
 			strings.HasPrefix(operation, "bwb/comments-") ||
 			operation == "bwb/test" ||

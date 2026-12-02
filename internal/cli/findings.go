@@ -864,7 +864,7 @@ func buildSessionFindings(report codexSessionInsightsReport, config repositoryCo
 		})
 	}
 	findings = append(findings, fileHotspotFindings(report)...)
-	findings = assignAndSuppressSessionFindingSignals(findings, config.SuppressSignals)
+	findings = assignAndSuppressSessionFindingSignals(findings, config.SuppressSignals, config.ToolingPathPrefixes...)
 	findings = consolidateOwnerFindings(findings)
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].LastSeen != findings[j].LastSeen {
@@ -1143,7 +1143,7 @@ func formatMetricDimensions(values map[string]int) string {
 
 var signalSlugSeparators = regexp.MustCompile(`[^a-z0-9._/-]+`)
 
-func assignAndSuppressSessionFindingSignals(findings []sessionFinding, suppressions []string) []sessionFinding {
+func assignAndSuppressSessionFindingSignals(findings []sessionFinding, suppressions []string, toolingPrefixes ...string) []sessionFinding {
 	suppressed := map[string]struct{}{}
 	for _, signal := range suppressions {
 		suppressed[signal] = struct{}{}
@@ -1151,7 +1151,7 @@ func assignAndSuppressSessionFindingSignals(findings []sessionFinding, suppressi
 	result := make([]sessionFinding, 0, len(findings))
 	for _, finding := range findings {
 		finding.Signal = sessionFindingSignal(finding)
-		defaultLever, defaultConfidence := sessionFindingLever(finding)
+		defaultLever, defaultConfidence := sessionFindingLever(finding, toolingPrefixes...)
 		if finding.Lever == "" {
 			finding.Lever = defaultLever
 		}
@@ -1166,14 +1166,14 @@ func assignAndSuppressSessionFindingSignals(findings []sessionFinding, suppressi
 	return result
 }
 
-func sessionFindingLever(finding sessionFinding) (string, string) {
+func sessionFindingLever(finding sessionFinding, toolingPrefixes ...string) (string, string) {
 	target := leverTargetPath(finding.Target)
 	switch finding.Category {
 	case "owned-tool", "owned-operation":
 		return "tooling", "high"
 	case "code-structure":
 		switch {
-		case toolingTarget(target):
+		case toolingTarget(target, toolingPrefixes...):
 			return "tooling", "high"
 		case instructionTarget(target):
 			return "instructions/docs", "high"
@@ -1231,8 +1231,13 @@ func instructionTarget(target string) bool {
 		base == "readme.md"
 }
 
-func toolingTarget(target string) bool {
+func toolingTarget(target string, extraPrefixes ...string) bool {
 	target = leverTargetPath(target)
+	for _, prefix := range extraPrefixes {
+		if prefix != "" && strings.HasPrefix(target, prefix) {
+			return true
+		}
+	}
 	return strings.HasPrefix(target, "scripts/") ||
 		strings.HasPrefix(target, "bwb-src/") ||
 		strings.HasPrefix(target, "tools/") ||
