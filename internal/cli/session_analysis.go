@@ -18,7 +18,7 @@ func analyzeCodexSessionsFilteredWithOwnership(sessionDirs []string, workspaceRo
 }
 
 func analyzeCodexSessionsFilteredWithMetadata(sessionDirs []string, workspaceRoot string, since, generatedAt time.Time, taskFilter string, ownership ownershipCatalog, metadata map[string]normalizedSessionMetadata) (codexSessionInsightsReport, error) {
-	discovery, err := discoverCodexSessions(sessionDirs)
+	discovery, err := discoverJSONLSessions("Codex", sessionDirs)
 	if err != nil {
 		return codexSessionInsightsReport{}, err
 	}
@@ -65,8 +65,10 @@ func newCodexAggregateMetrics() codexAggregateMetrics {
 		InlineOrchestrationByTool:    map[string]codexInlineMetrics{},
 		InlineOrchestrationByFamily:  map[string]codexInlineMetrics{},
 		InlineOrchestrationByOwner:   map[string]codexInlineMetrics{},
+		ShellFileEdits:               map[string]codexInlineMetrics{},
 		FailureReasons:               map[string]int{},
 		FailureContexts:              map[string]map[string]codexOccurrenceMetrics{},
+		ToolRefusals:                 map[string]map[string]codexOccurrenceMetrics{},
 		ProgressStalls:               map[string]codexWaitMetrics{},
 		ExpectedWaits:                map[string]codexWaitMetrics{},
 		RapidPolls:                   map[string]codexWaitMetrics{},
@@ -102,6 +104,7 @@ func finishSessionInsightsReport(report *codexSessionInsightsReport, taskMap map
 	report.Profiles = analyzeModelEffortProfiles(report.sessionRecords)
 	report.Delegation = analyzeDelegation(report.sessionRecords)
 	report.Diagnostics = analyzeDiagnosticFailures(report.sessionRecords)
+	report.ContextProfile = analyzeContextProfiles(report.sessionRecords)
 }
 
 func finishGuidanceLoadMetrics(metricsByID map[string]guidanceLoadMetrics) {
@@ -172,6 +175,15 @@ func addCodexRecordMetrics(target *codexAggregateMetrics, record codexSessionRec
 	if record.TokenTelemetryExcluded {
 		target.ExcludedTokenStreams++
 	}
+	if record.ProviderCostReported {
+		target.ProviderCost.Sessions++
+		addNormalizedProviderCost(&target.ProviderCost.normalizedProviderCost, record.ProviderCost)
+	}
+	if record.UnrecognizedRecords > 0 || record.UnrecognizedContentBlocks > 0 {
+		target.ProviderFormatDrift.Sessions++
+		target.ProviderFormatDrift.UnrecognizedRecords += record.UnrecognizedRecords
+		target.ProviderFormatDrift.UnrecognizedContentBlocks += record.UnrecognizedContentBlocks
+	}
 	target.ToolCalls += record.ToolCalls
 	target.FailedToolCalls += record.FailedToolCalls
 	target.TruncatedToolCalls += record.TruncatedToolCalls
@@ -208,6 +220,10 @@ func addCodexRecordMetrics(target *codexAggregateMetrics, record codexSessionRec
 	addCodexInlineMetrics(target.InlineOrchestrationByTool, record.InlineOrchestrationByTool)
 	addCodexInlineMetrics(target.InlineOrchestrationByFamily, record.InlineOrchestrationByFamily)
 	addCodexInlineMetrics(target.InlineOrchestrationByOwner, record.InlineOrchestrationByOwner)
+	addCodexInlineMetrics(target.ShellFileEdits, record.ShellFileEdits)
+	if len(record.ShellFileEdits) > 0 {
+		target.ShellFileEditSessions++
+	}
 	if record.InlineOrchestrationCalls > 0 {
 		target.InlineOrchestrationSessions++
 	}
@@ -215,6 +231,7 @@ func addCodexRecordMetrics(target *codexAggregateMetrics, record codexSessionRec
 		target.FailureReasons[reason] += count
 	}
 	addCodexFailureContexts(target.FailureContexts, record.FailureContexts)
+	addCodexFailureContexts(target.ToolRefusals, record.ToolRefusals)
 	addCodexWaitMetrics(target.ProgressStalls, record.ProgressStalls)
 	addCodexWaitMetrics(target.ExpectedWaits, record.ExpectedWaits)
 	addCodexWaitMetrics(target.RapidPolls, record.RapidPolls)
@@ -239,6 +256,7 @@ func addGuidanceLoadMetrics(
 		metrics.Reloads += record.SkillReloads[id]
 		metrics.ReloadTasks += record.SkillReloadTasks[id]
 		metrics.EstimatedTokens = max(metrics.EstimatedTokens, record.SkillInstructionTokens[id])
+		addSkillUsageMetrics(&metrics.UsageAfterLoad, record.SkillUsageAfterLoad[id])
 		target[id] = metrics
 	}
 }

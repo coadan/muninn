@@ -5,22 +5,24 @@ import "sort"
 const compactInterventionLimit = 5
 
 type compactSessionSummary struct {
-	FilesScanned           int                  `json:"filesScanned"`
-	FilesUnreadable        int                  `json:"filesUnreadable"`
-	Sessions               int                  `json:"sessions"`
-	CompletedSessions      int                  `json:"completedSessions"`
-	IncompleteSessions     int                  `json:"incompleteSessions"`
-	DurationSeconds        int64                `json:"durationSeconds"`
-	Compactions            int                  `json:"compactions"`
-	SessionsWithCompaction int                  `json:"sessionsWithCompactions"`
-	Tokens                 normalizedTokenUsage `json:"tokens"`
-	FreshTokens            int64                `json:"freshTokens"`
-	ExcludedTokenStreams   int                  `json:"excludedTokenTelemetrySessions"`
-	ToolCalls              int                  `json:"toolCalls"`
-	FailedToolCalls        int                  `json:"failedToolCalls"`
-	TruncatedToolCalls     int                  `json:"truncatedToolCalls"`
-	ToolOutputBytes        int64                `json:"toolOutputBytes"`
-	ToolOutputTokens       int64                `json:"toolOutputTokens"`
+	FilesScanned           int                        `json:"filesScanned"`
+	FilesUnreadable        int                        `json:"filesUnreadable"`
+	Sessions               int                        `json:"sessions"`
+	CompletedSessions      int                        `json:"completedSessions"`
+	IncompleteSessions     int                        `json:"incompleteSessions"`
+	DurationSeconds        int64                      `json:"durationSeconds"`
+	Compactions            int                        `json:"compactions"`
+	SessionsWithCompaction int                        `json:"sessionsWithCompactions"`
+	Tokens                 normalizedTokenUsage       `json:"tokens"`
+	FreshTokens            int64                      `json:"freshTokens"`
+	ExcludedTokenStreams   int                        `json:"excludedTokenTelemetrySessions"`
+	ProviderCost           providerCostMetrics        `json:"providerCost,omitzero"`
+	ProviderFormatDrift    providerFormatDriftMetrics `json:"providerFormatDrift,omitzero"`
+	ToolCalls              int                        `json:"toolCalls"`
+	FailedToolCalls        int                        `json:"failedToolCalls"`
+	TruncatedToolCalls     int                        `json:"truncatedToolCalls"`
+	ToolOutputBytes        int64                      `json:"toolOutputBytes"`
+	ToolOutputTokens       int64                      `json:"toolOutputTokens"`
 }
 
 type compactOutcomeSummary struct {
@@ -53,12 +55,14 @@ type compactSessionInsightsReport struct {
 	Since              string                         `json:"since"`
 	AnalysisScope      sessionAnalysisScope           `json:"analysisScope"`
 	Instructions       repositoryInstructionFootprint `json:"instructions"`
+	WorkbenchReviews   *workbenchReviewSummary        `json:"workbenchReviews,omitempty"`
 	Decretion          []decretionCandidate           `json:"decretionCandidates,omitempty"`
 	Summary            compactSessionSummary          `json:"summary"`
 	Outcomes           compactOutcomeSummary          `json:"outcomes"`
 	Profiles           modelEffortAnalysis            `json:"profiles"`
 	Delegation         delegationAnalysis             `json:"delegation"`
 	Diagnostics        compactDiagnosticSummary       `json:"diagnostics"`
+	ContextProfile     contextProfileAnalysis         `json:"contextProfile"`
 	TotalInterventions int                            `json:"totalInterventions"`
 	Interventions      []sessionIntervention          `json:"interventions"`
 	FocusEvidence      *discoveryFocusEvidence        `json:"focusEvidence,omitempty"`
@@ -148,14 +152,15 @@ func analysisJSONPayload(report codexSessionInsightsReport, detailed bool) any {
 	summary := report.Summary
 	outcomes := report.Outcomes
 	compact := compactSessionInsightsReport{
-		SchemaVersion: report.SchemaVersion,
-		DetailLevel:   "summary",
-		Provider:      report.Provider,
-		GeneratedAt:   report.GeneratedAt,
-		Since:         report.Since,
-		AnalysisScope: report.AnalysisScope,
-		Instructions:  report.Instructions,
-		Decretion:     report.Decretion,
+		SchemaVersion:    report.SchemaVersion,
+		DetailLevel:      "summary",
+		Provider:         report.Provider,
+		GeneratedAt:      report.GeneratedAt,
+		Since:            report.Since,
+		AnalysisScope:    report.AnalysisScope,
+		Instructions:     report.Instructions,
+		WorkbenchReviews: report.WorkbenchReviews,
+		Decretion:        report.Decretion,
 		Summary: compactSessionSummary{
 			FilesScanned:           summary.FilesScanned,
 			FilesUnreadable:        summary.FilesUnreadable,
@@ -168,6 +173,8 @@ func analysisJSONPayload(report codexSessionInsightsReport, detailed bool) any {
 			Tokens:                 summary.Tokens,
 			FreshTokens:            summary.FreshTokens,
 			ExcludedTokenStreams:   summary.ExcludedTokenStreams,
+			ProviderCost:           summary.ProviderCost,
+			ProviderFormatDrift:    summary.ProviderFormatDrift,
 			ToolCalls:              summary.ToolCalls,
 			FailedToolCalls:        summary.FailedToolCalls,
 			TruncatedToolCalls:     summary.TruncatedToolCalls,
@@ -189,8 +196,9 @@ func analysisJSONPayload(report codexSessionInsightsReport, detailed bool) any {
 			Compactions:              outcomes.Compactions,
 			TopDecileFreshTokenShare: outcomes.TopDecileFreshTokenShare,
 		},
-		Profiles:   report.Profiles,
-		Delegation: report.Delegation,
+		Profiles:       report.Profiles,
+		ContextProfile: report.ContextProfile,
+		Delegation:     report.Delegation,
 		Diagnostics: compactDiagnosticSummary{
 			Available:           report.Diagnostics.Available,
 			FailureFingerprints: len(report.Diagnostics.Failures),

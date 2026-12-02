@@ -26,7 +26,9 @@ Muninn keeps these activities distinct:
   repeated failures and successful retries;
 - explicitly configured tooling bypasses and the outcome of help lookups;
 - broad-failure-to-focused-diagnosis verification escalation;
-- search bursts split into converged and abandoned search-to-owner outcomes.
+- search bursts split into converged and abandoned search-to-owner outcomes;
+- tool calls refused before they ran, by the user, a permission policy, or a
+  pre-tool hook, kept apart from tool failures.
 
 ## Confidence and recurrence
 
@@ -133,6 +135,20 @@ search effectiveness. Generic shell-search bursts remain under the neutral
 preferred or exclusive. Queries, results, and raw command text are never
 retained.
 
+Tool-refusal findings count tool calls that never ran, keyed by a fixed label
+and the normalized tool name: `declined-by-user`, `denied-by-permission`, or
+`blocked-by-hook`. A refused call never ran, so its output is no result: it is
+not a tool failure and never counts as a delivery, test run, retry, help
+outcome, or verification escalation. Call-side accounting still sees a refused
+call, because the refusal is only known from its output: a refused edit counts
+as an edit, and a refused read or search counts as a read target or a
+search-burst step. A finding requires at least three refusals of the same tool
+with the same label across two sessions. A recurring hook block targets tooling:
+the hook's rule belongs where the agent decides, and its message should name the
+allowed alternative. A recurring permission denial targets instructions or the
+permission rules. A recurring user decline stays low confidence, because a
+decline can be a one-off judgement. The refusal message is never retained.
+
 Candidate-default findings require a long flag on at least five definitely
 attributed calls, at least two sessions, and 80% of the locally owned
 operation's definite calls (or the tool's calls when no operation matches).
@@ -165,7 +181,10 @@ per affected session and at least five polls overall. Occasional early polling
 remains in the metrics without competing with concentrated wait/resume loops.
 The target is the owned operation when available; otherwise it is the
 privacy-safe continuation API, such as `write_stdin` or `wait`, rather than the
-unrelated command family being resumed.
+unrelated command family being resumed. For Claude Code, a backgrounded shell
+command yields, and a poll of its output or `TaskOutput` is a `wait`, so these
+findings and abandoned-continuation findings cover background work; see
+[session providers](session-providers.md#claude-code).
 
 Generic compaction findings require at least two compactions per affected
 session, a pattern spanning at least five sessions and 20% of the cohort, or a
@@ -233,6 +252,11 @@ Muninn distinguishes healthy demand from actionable file friction.
   50 outer tool roundtrips.
 - `review/rework`: at least two attributed review or follow-up corrections.
 - `downstream-risk`: at least two attributed downstream failures or reverts.
+
+A delivery is a successful delivery operation, such as `git push` or a
+configured `/pr` or `/worktree-land` operation, or a delivery event the provider
+records itself, such as a Claude Code pull request being opened. That event
+carries no URL, repository, or number.
 
 When deliveries fail a recurring downstream check without fresh
 pre-verification, the check is the intervention target—not merely the most

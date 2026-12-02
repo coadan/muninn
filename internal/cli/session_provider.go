@@ -105,8 +105,16 @@ var antigravitySessionProvider = sessionProviderAdapter{
 	guidanceSizes: antigravityGuidanceArtifactSizes,
 }
 
+var claudeSessionProvider = sessionProviderAdapter{
+	name:          "claude",
+	discover:      discoverClaudeSessionSource,
+	normalize:     parseClaudeNormalizedSession,
+	guidanceSizes: claudeGuidanceArtifactSizes,
+}
+
 var sessionProviders = map[string]sessionProviderAdapter{
 	"antigravity": antigravitySessionProvider,
+	"claude":      claudeSessionProvider,
 	"codex":       codexSessionProvider,
 }
 

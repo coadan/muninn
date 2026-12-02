@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"time"
 )
@@ -73,38 +74,57 @@ func (store *sessionStore) queryProviderSessions(
 	metadata map[string]normalizedSessionMetadata,
 ) ([]codexSessionRecord, error) {
 	rows, err := store.db.QueryContext(ctx, `SELECT
-		sessions.id, sources.source_path, sessions.cwd,
-		sessions.model, sessions.reasoning_effort, sessions.agent_kind,
-		sessions.lineage_key, sessions.parent_lineage_key, sessions.spawn_status,
+		sessions.id, sources.source_path, sessions.cwd, sessions.model,
+		sessions.reasoning_effort, sessions.agent_kind, sessions.lineage_key,
+		sessions.parent_lineage_key, sessions.spawn_status,
+		sessions.unrecognized_records, sessions.unrecognized_content_blocks,
 		events.sequence,
 		events.occurred_at_ns, events.kind, events.tool_name, events.family,
-		events.shape, events.nested_tool_context, events.first_family,
+		events.shape, events.read_search, events.nested_tool_context, events.first_family,
 		events.last_family, events.tool_round,
-		events.call_occurred_at_ns, events.failed, events.truncated,
+		events.call_occurred_at_ns, events.failed, events.refusal, events.truncated,
 		events.output_bytes, events.failure_reason, events.failure_context,
 		events.input_tokens, events.cached_input_tokens,
 		events.uncached_input_tokens, events.output_tokens,
-		events.reasoning_tokens, events.total_tokens, events.selector_digests,
+		events.reasoning_tokens, events.total_tokens,
+		events.context_tokens, events.context_window_tokens, events.compaction_trigger, events.provider_cost_usd,
+		events.provider_api_duration_ms, events.provider_tool_duration_ms,
+		events.selector_digests,
 		events.owned_operations, events.bypassed_operations,
 		events.owned_flags, events.owned_flag_tools,
 		events.operation_task,
 		events.operation_attribution_ambiguous,
-		events.operation_continues, events.targets, events.guidance_artifacts, events.inline_bytes,
+		events.operation_continues, events.targets, events.guidance_artifacts, events.inline_bytes, events.inline_file_edit,
 		events.concurrent_batch, events.concurrent_batch_size,
 		events.diagnostic_json,
-		events.working_directories, events.in_repository_scope
+		events.working_directories, events.in_repository_scope, events.guidance_read_succeeded
 		FROM sessions
 		JOIN sources ON sources.id = sessions.source_id
 		JOIN events ON events.session_id = sessions.id
 		WHERE sources.provider = ?
 		  AND sources.scope_key = ?
-		  AND events.occurred_at_ns >= ?
-		  AND events.occurred_at_ns <= ?
+		  AND events.rowid IN (
+		    SELECT rowid FROM events
+		    WHERE occurred_at_ns >= ? AND occurred_at_ns <= ?
+		    UNION ALL
+		    -- History a resumed transcript replays after the window began
+		    -- stays in the stream, as in direct analysis; analysisBoundaries
+		    -- summarizes only the prefix before the first in-window event.
+		    SELECT replayed.rowid FROM (
+		      SELECT session_id, MIN(sequence) AS first_sequence FROM events
+		      WHERE occurred_at_ns >= ? GROUP BY session_id
+		    ) AS starts
+		    JOIN events AS replayed
+		      ON replayed.session_id = starts.session_id AND replayed.sequence > starts.first_sequence
+		    WHERE replayed.occurred_at_ns < ?
+		  )
 		ORDER BY sessions.id, events.sequence`,
 		provider,
 		scopeKey,
 		since.UnixNano(),
 		generatedAt.UnixNano(),
+		since.UnixNano(),
+		since.UnixNano(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query indexed sessions: %w", err)
@@ -118,16 +138,12 @@ func (store *sessionStore) queryProviderSessions(
 			sessionID                     int64
 			sourcePath                    string
 			cwd                           string
-			model                         string
-			reasoningEffort               string
-			agentKind                     string
-			lineageKey                    string
-			parentLineageKey              string
-			spawnStatus                   string
+			sessionMetadata               normalizedSession
 			event                         normalizedSessionEvent
 			occurredAtNS                  int64
 			callOccurredAtNS              int64
 			failed                        int
+			readSearch                    int
 			truncated                     int
 			selectorDigests               string
 			ownedOperations               string
@@ -137,9 +153,11 @@ func (store *sessionStore) queryProviderSessions(
 			operationTask                 string
 			operationAttributionAmbiguous int
 			operationContinues            int
+			inlineFileEdit                int
 			concurrentBatch               int
 			concurrentBatchSize           int
 			inRepositoryScope             int
+			guidanceReadSucceeded         int
 			targets                       string
 			guidanceArtifacts             string
 			diagnosticJSON                string
@@ -149,24 +167,28 @@ func (store *sessionStore) queryProviderSessions(
 			&sessionID,
 			&sourcePath,
 			&cwd,
-			&model,
-			&reasoningEffort,
-			&agentKind,
-			&lineageKey,
-			&parentLineageKey,
-			&spawnStatus,
+			&sessionMetadata.Model,
+			&sessionMetadata.ReasoningEffort,
+			&sessionMetadata.AgentKind,
+			&sessionMetadata.LineageKey,
+			&sessionMetadata.ParentLineageKey,
+			&sessionMetadata.SpawnStatus,
+			&sessionMetadata.UnrecognizedRecords,
+			&sessionMetadata.UnrecognizedContentBlocks,
 			&event.Sequence,
 			&occurredAtNS,
 			&event.Kind,
 			&event.ToolName,
 			&event.Family,
 			&event.Shape,
+			&readSearch,
 			&event.NestedToolContext,
 			&event.FirstFamily,
 			&event.LastFamily,
 			&event.ToolRound,
 			&callOccurredAtNS,
 			&failed,
+			&event.Refusal,
 			&truncated,
 			&event.OutputBytes,
 			&event.FailureReason,
@@ -177,6 +199,12 @@ func (store *sessionStore) queryProviderSessions(
 			&event.Tokens.OutputTokens,
 			&event.Tokens.ReasoningTokens,
 			&event.Tokens.TotalTokens,
+			&event.ContextTokens,
+			&event.ContextWindowTokens,
+			&event.CompactionTrigger,
+			&event.Cost.CostUSD,
+			&event.Cost.APIDurationMs,
+			&event.Cost.ToolDurationMs,
 			&selectorDigests,
 			&ownedOperations,
 			&bypassedOperations,
@@ -188,11 +216,13 @@ func (store *sessionStore) queryProviderSessions(
 			&targets,
 			&guidanceArtifacts,
 			&event.InlineBytes,
+			&inlineFileEdit,
 			&concurrentBatch,
 			&concurrentBatchSize,
 			&diagnosticJSON,
 			&workingDirectories,
 			&inRepositoryScope,
+			&guidanceReadSucceeded,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("read indexed session event: %w", err)
@@ -202,17 +232,8 @@ func (store *sessionStore) queryProviderSessions(
 		}
 		session := sessions[sessionID]
 		if session == nil {
-			session = &normalizedSession{
-				Provider:         provider,
-				SourcePath:       sourcePath,
-				CWD:              cwd,
-				Model:            model,
-				ReasoningEffort:  reasoningEffort,
-				AgentKind:        agentKind,
-				LineageKey:       lineageKey,
-				ParentLineageKey: parentLineageKey,
-				SpawnStatus:      spawnStatus,
-			}
+			session = &sessionMetadata
+			session.Provider, session.SourcePath, session.CWD = provider, sourcePath, cwd
 			sessions[sessionID] = session
 			sessionOrder = append(sessionOrder, sessionID)
 		}
@@ -221,9 +242,12 @@ func (store *sessionStore) queryProviderSessions(
 			event.CallOccurredAt = time.Unix(0, callOccurredAtNS).UTC()
 		}
 		event.Failed = failed != 0
+		event.ReadSearch = readSearch != 0
+		event.GuidanceReadSucceeded = guidanceReadSucceeded != 0
 		event.Truncated = truncated != 0
 		event.OperationAttributionAmbiguous = operationAttributionAmbiguous != 0
 		event.OperationContinues = operationContinues != 0
+		event.InlineFileEdit = inlineFileEdit != 0
 		event.ConcurrentBatch = concurrentBatch != 0
 		event.ConcurrentBatchSize = concurrentBatchSize
 		event.InRepositoryScope = inRepositoryScope != 0
@@ -279,28 +303,64 @@ func (store *sessionStore) queryProviderSessions(
 
 func (store *sessionStore) analysisBoundaries(ctx context.Context, sessionID int64, since time.Time) ([]normalizedSessionEvent, error) {
 	bySequence := map[int]normalizedSessionEvent{}
+	// Boundaries summarize only the prefix before the first in-window event;
+	// later replayed history is part of the analyzed stream (analyze).
+	var windowStart sql.NullInt64
+	if err := store.db.QueryRowContext(ctx,
+		`SELECT MIN(sequence) FROM events WHERE session_id = ? AND occurred_at_ns >= ?`,
+		sessionID, since.UnixNano(),
+	).Scan(&windowStart); err != nil {
+		return nil, fmt.Errorf("read indexed window start: %w", err)
+	}
+	prefixEnd := int64(math.MaxInt64)
+	if windowStart.Valid {
+		prefixEnd = windowStart.Int64
+	}
+	// Family fields let a restored call be recognized as a continuation
+	// (isContinuationToolCall), which never moves the foreground scope.
+	selection := `SELECT sequence, occurred_at_ns, kind, tool_name, family, first_family, last_family,
+		input_tokens, cached_input_tokens,
+		uncached_input_tokens, output_tokens, reasoning_tokens, total_tokens,
+		context_tokens, context_window_tokens, compaction_trigger,
+		provider_cost_usd, provider_api_duration_ms, provider_tool_duration_ms,
+		working_directories, in_repository_scope FROM events `
 	queries := []string{
-		`SELECT sequence, occurred_at_ns, kind, tool_name, input_tokens, cached_input_tokens,
-			uncached_input_tokens, output_tokens, reasoning_tokens, total_tokens,
-			working_directories, in_repository_scope
-		 FROM events
-		 WHERE session_id = ? AND kind = 'token' AND occurred_at_ns < ?
+		selection + `
+		 WHERE session_id = ? AND kind = 'token' AND occurred_at_ns < ? AND sequence < ?
 		 ORDER BY sequence DESC LIMIT 1`,
-		`SELECT sequence, occurred_at_ns, kind, tool_name, input_tokens, cached_input_tokens,
-			uncached_input_tokens, output_tokens, reasoning_tokens, total_tokens,
-			working_directories, in_repository_scope
-		 FROM events
-		 WHERE session_id = ? AND occurred_at_ns < ?
+		selection + `
+		 WHERE session_id = ? AND kind = 'provider_cost' AND occurred_at_ns < ? AND sequence < ?
 		 ORDER BY sequence DESC LIMIT 1`,
-		`SELECT sequence, occurred_at_ns, kind, tool_name, input_tokens, cached_input_tokens,
-			uncached_input_tokens, output_tokens, reasoning_tokens, total_tokens,
-			working_directories, in_repository_scope
-		 FROM events
-		 WHERE session_id = ? AND occurred_at_ns < ?
+		selection + `
+		 WHERE session_id = ? AND occurred_at_ns < ? AND sequence < ?
+		   AND kind <> 'provider_cost'
+		 ORDER BY sequence DESC LIMIT 1`,
+		selection + `
+		 WHERE session_id = ? AND occurred_at_ns < ? AND sequence < ?
 		   AND (
 		     working_directories <> '[]'
 		     OR (kind = 'tool_call' AND tool_name IN ('exec', 'exec_command', 'run_command'))
 		   )
+		 ORDER BY sequence DESC LIMIT 1`,
+		selection + `WHERE session_id = ? AND kind = 'token' AND context_tokens > 0 AND occurred_at_ns < ? AND sequence < ?
+		 ORDER BY sequence ASC LIMIT 1`,
+		selection + `WHERE session_id = ? AND kind = 'token' AND context_tokens > 0 AND occurred_at_ns < ? AND sequence < ?
+		 ORDER BY sequence DESC LIMIT 1`,
+		selection + `WHERE session_id = ? AND kind = 'compaction' AND occurred_at_ns < ? AND sequence < ?
+		 ORDER BY sequence DESC LIMIT 1`,
+		// Episode censoring reads the last in-repository event before the
+		// window: a completion there means the first window task starts fresh.
+		selection + `WHERE session_id = ? AND in_repository_scope = 1 AND occurred_at_ns < ? AND sequence < ?
+		   AND kind <> 'provider_cost'
+		 ORDER BY sequence DESC LIMIT 1`,
+		// A later re-entry alone cannot establish context continuity. Retain
+		// the last foreground exit so an older sample cannot bridge a scope
+		// gap. Results, deliveries and continuation calls never move the
+		// foreground (repositoryScopeForEvent), so they are no exit.
+		selection + `WHERE session_id = ? AND in_repository_scope = 0 AND occurred_at_ns < ? AND sequence < ?
+		   AND kind NOT IN ('tool_output', 'delivery')
+		   AND NOT (kind = 'tool_call' AND family <> '' AND first_family = '' AND last_family = ''
+		     AND tool_name IN ('write_stdin', 'wait', 'exec'))
 		 ORDER BY sequence DESC LIMIT 1`,
 	}
 	for _, query := range queries {
@@ -308,17 +368,26 @@ func (store *sessionStore) analysisBoundaries(ctx context.Context, sessionID int
 		var occurredAtNS int64
 		var workingDirectories string
 		var inRepositoryScope int
-		err := store.db.QueryRowContext(ctx, query, sessionID, since.UnixNano()).Scan(
+		err := store.db.QueryRowContext(ctx, query, sessionID, since.UnixNano(), prefixEnd).Scan(
 			&event.Sequence,
 			&occurredAtNS,
 			&event.Kind,
 			&event.ToolName,
+			&event.Family,
+			&event.FirstFamily,
+			&event.LastFamily,
 			&event.Tokens.InputTokens,
 			&event.Tokens.CachedInputTokens,
 			&event.Tokens.UncachedInputTokens,
 			&event.Tokens.OutputTokens,
 			&event.Tokens.ReasoningTokens,
 			&event.Tokens.TotalTokens,
+			&event.ContextTokens,
+			&event.ContextWindowTokens,
+			&event.CompactionTrigger,
+			&event.Cost.CostUSD,
+			&event.Cost.APIDurationMs,
+			&event.Cost.ToolDurationMs,
 			&workingDirectories,
 			&inRepositoryScope,
 		)

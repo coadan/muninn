@@ -12,8 +12,8 @@ Muninn is a standalone CLI for privacy-safe coding-agent session analysis.
 - Keep provider ingestion behind an explicit adapter boundary. Shared
   analysis, storage, findings, and reporting must not depend on Codex rollout
   shapes.
-- Codex is implemented first. Leave clean seams for Claude Code and OpenCode
-  without speculatively implementing their adapters.
+- Codex and Claude Code are implemented. Leave clean seams for OpenCode
+  without speculatively implementing its adapter.
 - A command bundle inside one outer tool call is one roundtrip. Only adjacent
   substantive commands in separate outer calls count as cross-call
   transitions.
@@ -41,7 +41,9 @@ Muninn is a standalone CLI for privacy-safe coding-agent session analysis.
   `internal/cli/<provider>_metadata.go`, and
   `internal/cli/<provider>_normalizer.go`: provider-owned discovery, optional
   enrichment, wire types, and normalization; compact formats may keep these
-  together.
+  together. Other `internal/cli/<provider>_*.go` files hold that provider's
+  mapping of a concept onto shared vocabulary, such as Claude background tasks,
+  pull-request delivery, and skill sizes.
 - `internal/cli/ownership_config.go`, `internal/cli/ownership.go`,
   `internal/cli/operation_matching.go`, and
   `internal/cli/command_invocations.go`: owned-tool policy, catalog
@@ -68,6 +70,8 @@ Muninn is a standalone CLI for privacy-safe coding-agent session analysis.
   effectiveness signals.
 - `internal/cli/search_effectiveness.go`: privacy-safe search-burst convergence
   and abandonment accounting.
+- `internal/cli/tool_refusals.go`: fixed refusal labels for tool calls that
+  never ran, their accounting, and tool-refusal findings.
 - `internal/cli/store.go`, `internal/cli/session_index.go`,
   `internal/cli/session_query.go`, and `internal/cli/failure_store.go`: SQLite
   lifecycle, derived indexing, analysis reads, and failure timelines.

@@ -31,10 +31,15 @@ type codexRolloutPayload struct {
 	CWD            string `json:"cwd"`
 	CallID         string `json:"call_id"`
 	Name           string `json:"name"`
+	Namespace      string `json:"namespace"`
 	Arguments      string `json:"arguments"`
 	Input          string `json:"input"`
 	Info           struct {
-		TotalTokenUsage struct {
+		LastTokenUsage *struct {
+			InputTokens int64 `json:"input_tokens"`
+		} `json:"last_token_usage"`
+		ModelContextWindow int64 `json:"model_context_window"`
+		TotalTokenUsage    struct {
 			InputTokens       int64 `json:"input_tokens"`
 			CachedInputTokens int64 `json:"cached_input_tokens"`
 			OutputTokens      int64 `json:"output_tokens"`
@@ -87,6 +92,7 @@ func parseCodexNormalizedSession(path string) (normalizedSession, error) {
 	toolRound := 0
 	sequence := 0
 	var lastCompaction time.Time
+	var lastContextInputTotal int64
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 64*1024*1024)
 	for scanner.Scan() {
@@ -135,28 +141,47 @@ func parseCodexNormalizedSession(path string) (normalizedSession, error) {
 					usage.UncachedInputTokens = 0
 				}
 				sequence++
+				contextTokens, contextWindow := int64(0), int64(0)
+				if last := payload.Info.LastTokenUsage; last != nil && last.InputTokens > 0 &&
+					usage.InputTokens > 0 && usage.InputTokens != lastContextInputTotal {
+					// Token-count notifications can repeat unchanged usage. Only
+					// advancing request input contributes a context observation.
+					contextTokens = last.InputTokens
+					contextWindow = max(int64(0), payload.Info.ModelContextWindow)
+					lastContextInputTotal = usage.InputTokens
+				}
 				session.Events = append(session.Events, normalizedSessionEvent{
-					Sequence:   sequence,
-					OccurredAt: timestamp,
-					Kind:       sessionEventToken,
-					Tokens:     usage,
+					Sequence:      sequence,
+					OccurredAt:    timestamp,
+					Kind:          sessionEventToken,
+					Tokens:        usage,
+					ContextTokens: contextTokens, ContextWindowTokens: contextWindow,
 				})
 			}
 		case "response_item":
 			switch payload.Type {
 			case "function_call", "custom_tool_call":
 				toolRound++
-				name := strings.TrimSpace(payload.Name)
-				if name == "" {
-					name = "(unknown)"
+				rawName := strings.TrimSpace(payload.Name)
+				// Codex sends an MCP tool's server as "namespace": "mcp__<server>"
+				// beside a plain name; join them into the shared MCP form so the
+				// name is digested and cannot pass for a built-in tool. Any other
+				// namespace is ignored, so it can never reach a stored name.
+				if namespace := strings.TrimSpace(payload.Namespace); rawName != "" &&
+					strings.HasPrefix(strings.ToLower(namespace), "mcp__") {
+					rawName = strings.TrimSuffix(namespace, "__") + "__" + rawName
 				}
+				if rawName == "" {
+					rawName = "(unknown)"
+				}
+				name := normalizedToolName(rawName)
 				concurrentBatchSize := codexConcurrentToolBatchSize(name, payload.Input)
 				readTargetCandidates := codexReadTargetCandidates(name, payload.Arguments, payload.Input)
 				descriptor := indexedCodexDescriptor{
 					codexToolCallDescriptor: codexToolCallDescriptor{Name: name},
 					OccurredAt:              timestamp,
 					ToolRound:               toolRound,
-					SelectorDigests:         codexSelectorDigests(name, payload.Arguments, payload.Input),
+					SelectorDigests:         codexSelectorDigests(rawName, payload.Arguments, payload.Input),
 					CommandCandidates:       codexCommandInvocations(name, payload.Arguments, payload.Input),
 					EmitsSessionMarker:      codexEmitsExplicitSessionMarker(name, payload.Input),
 					ConcurrentBatch:         concurrentBatchSize > 0,
@@ -166,6 +191,11 @@ func parseCodexNormalizedSession(path string) (normalizedSession, error) {
 				}
 				guidanceDirectories := append(append([]string{}, descriptor.WorkingDirectories...), session.CWD)
 				guidanceArtifacts := codexGuidanceArtifacts(readTargetCandidates, guidanceDirectories...)
+				if len(guidanceArtifacts) > 0 && guidanceReadStatusUnconfirmed(name, payload.Arguments, payload.Input) {
+					for i := range guidanceArtifacts {
+						guidanceArtifacts[i].OutcomeUnconfirmed = true
+					}
+				}
 				descriptor.OperationAttributionAmbiguous = len(descriptor.CommandCandidates) > 1
 				continuation := false
 				if reference, ok := codexNestedContinuationReference(name, payload.Input); ok {
@@ -182,8 +212,10 @@ func parseCodexNormalizedSession(path string) (normalizedSession, error) {
 					descriptor.First = ""
 					descriptor.Last = ""
 				}
+				readSearch := false
 				if descriptor.Family == "" {
 					descriptor.Family, descriptor.Shape, descriptor.First, descriptor.Last = codexShellCommandDetails(name, payload.Arguments, payload.Input)
+					readSearch = codexShellCommandReadsOrSearches(name, payload.Arguments, payload.Input)
 				}
 				if descriptor.Family == "" {
 					if continuationType, continuationID := codexContinuationID(name, payload.Arguments); continuationID != "" {
@@ -207,6 +239,7 @@ func parseCodexNormalizedSession(path string) (normalizedSession, error) {
 					ToolName:                      name,
 					Family:                        descriptor.Family,
 					Shape:                         descriptor.Shape,
+					ReadSearch:                    readSearch && !continuation,
 					NestedToolContext:             descriptor.NestedToolContext,
 					FirstFamily:                   descriptor.First,
 					LastFamily:                    descriptor.Last,
@@ -225,6 +258,7 @@ func parseCodexNormalizedSession(path string) (normalizedSession, error) {
 					InlineBytes:        codexInlineOrchestrationBytes(name, payload.Arguments, payload.Input),
 					WorkingDirectories: descriptor.WorkingDirectories,
 				}
+				event.InlineFileEdit = event.InlineBytes > 0 && codexInlineFileEdit(name, payload.Arguments, payload.Input)
 				if continuation {
 					event.FirstFamily = ""
 					event.LastFamily = ""
@@ -237,6 +271,7 @@ func parseCodexNormalizedSession(path string) (normalizedSession, error) {
 			case "function_call_output", "custom_tool_call_output":
 				text, statusText, byteCount := codexToolOutputText(payload.Output)
 				descriptor := callDescriptors[payload.CallID]
+				statusText = codexShellOutputStatusText(payload.Output, statusText, descriptor.Name)
 				var continuationReferences []codexContinuationReference
 				if descriptor.Family != "" {
 					continuationReferences = codexToolContinuationReferences(payload.Output)
@@ -270,6 +305,7 @@ func parseCodexNormalizedSession(path string) (normalizedSession, error) {
 					ToolRound:                     descriptor.ToolRound,
 					CallOccurredAt:                descriptor.OccurredAt,
 					Failed:                        failed,
+					GuidanceReadSucceeded:         !failed && codexGuidanceReadSucceeded(statusText, descriptor.Name),
 					Truncated:                     codexToolOutputTruncated(text),
 					OutputBytes:                   byteCount,
 					FailureReason:                 reason,

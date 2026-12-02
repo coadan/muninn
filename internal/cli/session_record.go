@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +17,8 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 	record.LineageKey = session.LineageKey
 	record.ParentLineageKey = session.ParentLineageKey
 	record.SpawnStatus = session.SpawnStatus
+	record.UnrecognizedRecords = session.UnrecognizedRecords
+	record.UnrecognizedContentBlocks = session.UnrecognizedContentBlocks
 	if record.CWD == "" {
 		return codexSessionRecord{}, nil
 	}
@@ -31,11 +34,14 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 	}
 	record.Task = codexTaskName(workspaceRoot, record.CWD)
 	record.TokenTelemetryExcluded = hasImplausibleTokenTelemetry(session.Events, since, generatedAt)
+	record.ContextProfile = profileSessionContext(contextProfileSession(session, record.TokenTelemetryExcluded), workspaceRoot, since, generatedAt)
 
 	previousCommandRound := 0
 	previousCommand := normalizedSessionEvent{}
 	previousTokens := normalizedTokenUsage{}
 	hasPreviousTokens := false
+	previousCost := normalizedProviderCost{}
+	costShare := providerCostShare{}
 	operationChain := ownedOperationChainState{}
 	operationRetry := ownedOperationRetryState{}
 	helpEffectiveness := helpEffectivenessState{}
@@ -45,25 +51,47 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 	taskSkillLoads := map[string]int{}
 	taskSkillReloads := map[string]bool{}
 	contextSkillLoads := map[string]int{}
+	skillUsage := newSkillUsageState()
 	deliveryTrackers := map[string]*deliveryReworkTracker{}
 	downstreamTrackers := map[string]*downstreamQualityTracker{}
 	var activeDiagnostic *diagnosticFailureEpisode
 	pendingContinuations := map[string]int{}
-	inRepositoryScope := inside
+	refusedEdits := refusedEditCalls(session.Events, generatedAt)
+	contextInRepositoryScope := inside
 	lastEventKind := ""
+	// A resumed transcript can replay history dated before the window after
+	// in-window activity. Replayed events still advance the cumulative token
+	// and cost counters, but censoring is decided only by pre-window events
+	// before the first event episode accounting accepts. That point is always
+	// at or after the first in-window event, from which the index streams
+	// every event, so both analysis paths apply the same rule.
+	episodeActivitySeen := false
 	for _, event := range session.Events {
+		inRepositoryScope := repositoryScopeForEvent(event, session.CWD, workspaceRoot, &contextInRepositoryScope)
 		event = withoutContinuationCallAttribution(event)
-		if event.RepositoryScopeKnown {
-			inRepositoryScope = event.InRepositoryScope
-		} else if inside, explicit := eventRepositoryScope(event, session.CWD, workspaceRoot); explicit {
-			inRepositoryScope = inside
+		if event.Kind == sessionEventProviderCost {
+			// Cost is handled before turn and episode accounting so a
+			// provider's bookkeeping record never looks like task activity.
+			if event.OccurredAt.After(generatedAt) {
+				continue
+			}
+			increment := normalizedProviderCostIncrement(event.Cost, previousCost)
+			previousCost = event.Cost
+			if event.OccurredAt.Before(since) {
+				continue
+			}
+			if attributed, ok := costShare.attribute(increment, inRepositoryScope); ok {
+				record.ProviderCostReported = true
+				addNormalizedProviderCost(&record.ProviderCost, attributed)
+			}
+			continue
 		}
 		if event.OccurredAt.Before(since) {
 			if event.Kind == sessionEventToken {
 				previousTokens = event.Tokens
 				hasPreviousTokens = true
 			}
-			if inRepositoryScope {
+			if inRepositoryScope && !episodeActivitySeen {
 				episode.LeftCensored = event.Kind != sessionEventComplete
 			}
 			continue
@@ -76,9 +104,27 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 			tokenIncrement = normalizedTokenUsageIncrement(event.Tokens, previousTokens, hasPreviousTokens)
 			previousTokens = event.Tokens
 			hasPreviousTokens = true
+			costShare.addTokens(tokenIncrement.TotalTokens, inRepositoryScope)
+		}
+		if event.Kind == sessionEventCompaction || event.Kind == sessionEventComplete {
+			// Context boundaries apply even while activity is outside this
+			// repository; returning cannot restore a compacted skill.
+			skillUsage.observe(event, normalizedTokenUsage{})
 		}
 		if !inRepositoryScope {
 			continue
+		}
+		if event.Kind == sessionEventDelivery {
+			// Provider links can bind existing deliveries. Only consume a
+			// link when this task still has edits to deliver; configured
+			// delivery operations and pushes already consume those edits.
+			event.OperationTask = repositoryTaskForWorkingDirectory(
+				eventRepositoryWorkingDirectory(event, session.CWD, workspaceRoot), workspaceRoot,
+			)
+			tracker := deliveryTrackers[ownedOperationTask(event, ownership, record.Task)]
+			if tracker == nil || len(tracker.pendingEditCohorts) == 0 {
+				continue
+			}
 		}
 		if event.Kind == sessionEventToken && !record.TokenTelemetryExcluded {
 			addNormalizedTokenUsage(&record.Tokens, tokenIncrement)
@@ -146,17 +192,20 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 		}
 		lastEventKind = event.Kind
 		if event.Kind == sessionEventToolCall && len(event.Targets) == 0 {
+			// Relative targets resolve against the call's own working
+			// directory, as the index does.
+			eventCWD := eventRepositoryWorkingDirectory(event, session.CWD, workspaceRoot)
 			if isEditTool(event.ToolName) {
 				if event.OperationTask == "" {
 					event.OperationTask = repositoryTaskForTargetCandidates(
 						event.TargetCandidates,
-						session.CWD,
+						eventCWD,
 						workspaceRoot,
 					)
 				}
-				event.Targets = normalizeRepositoryEditTargets(event.TargetCandidates, session.CWD, workspaceRoot)
+				event.Targets = normalizeRepositoryEditTargets(event.TargetCandidates, eventCWD, workspaceRoot)
 			} else {
-				event.Targets = normalizeRepositoryTargets(event.TargetCandidates, session.CWD, workspaceRoot)
+				event.Targets = normalizeRepositoryTargets(event.TargetCandidates, eventCWD, workspaceRoot)
 			}
 		}
 		eventOperations := event.OwnedOperations
@@ -184,12 +233,35 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 			eventCWD := eventRepositoryWorkingDirectory(event, session.CWD, workspaceRoot)
 			event.OperationTask = repositoryTaskForWorkingDirectory(eventCWD, workspaceRoot)
 		}
-		if event.Kind != sessionEventToolOutput {
+		if event.Kind != sessionEventToolOutput &&
+			(event.Kind != sessionEventDelivery || !episode.StartedAt.IsZero()) {
 			episodeTokens := tokenIncrement
 			if record.TokenTelemetryExcluded && event.Kind == sessionEventToken {
 				episodeTokens = normalizedTokenUsage{}
 			}
 			episode.observe(event, episodeTokens, eventOperations)
+			episodeActivitySeen = true
+		}
+		skillTokens := tokenIncrement
+		if record.TokenTelemetryExcluded {
+			skillTokens = normalizedTokenUsage{}
+		}
+		skillEvent := event
+		skillEvent.OwnedOperations = eventOperations
+		if event.Kind != sessionEventCompaction && event.Kind != sessionEventComplete {
+			skillUsage.observe(skillEvent, skillTokens)
+		}
+		// A refused call never ran, so its output is no result: record the
+		// refusal but keep it out of every outcome tracker, which would read a
+		// non-failed output as a success (delivery, test run, retry, help use).
+		if event.Kind == sessionEventToolOutput && knownToolRefusal(event.Refusal) != "" {
+			if !event.CallOccurredAt.Before(since) && !event.CallOccurredAt.After(generatedAt) {
+				recordToolRefusal(&record, event)
+				helpEffectiveness.observeRefusal(&record, event, eventOperations, ownership)
+				verificationEscalation.observeRefusal(event)
+				operationRetry.observeRefusal(event)
+			}
+			continue
 		}
 		eventTask := ownedOperationTask(event, ownership, record.Task)
 		deliveryTracker := deliveryTrackers[eventTask]
@@ -207,8 +279,10 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 		downstreamFailures := downstreamTracker.metrics.DeliveriesWithFailure
 		downstreamRecoveries := downstreamTracker.metrics.RecoveredDeliveries
 		downstreamReverts := downstreamTracker.metrics.Reverts
-		deliveryTracker.observe(event, eventOperations)
-		downstreamTracker.observe(event, eventOperations)
+		if !refusedEdits.consume(event) {
+			deliveryTracker.observe(event, eventOperations)
+			downstreamTracker.observe(event, eventOperations)
+		}
 		if deliveryTracker.metrics.PostDeliveryEditCalls > postDeliveryEdits {
 			touchSessionActivity(record.Activity, "delivery-rework", "", event.OccurredAt)
 		}
@@ -269,7 +343,9 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 			if delegationOperation(event) {
 				touchSessionActivity(record.Activity, "delegation", event.ToolName, event.OccurredAt)
 			}
-			if event.InlineBytes > 0 {
+			if event.InlineBytes > 0 && event.InlineFileEdit {
+				recordInlineMetric(record.ShellFileEdits, event.ToolName, event.InlineBytes)
+			} else if event.InlineBytes > 0 {
 				record.InlineOrchestrationCalls++
 				record.InlineOrchestrationBytes += event.InlineBytes
 				record.InlineOrchestrationMaxBytes = max(record.InlineOrchestrationMaxBytes, event.InlineBytes)
@@ -363,8 +439,9 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 			}
 			operationRetry.observeOutput(&record, event, eventOperations)
 			helpEffectiveness.observeOutput(&record, event, eventOperations, ownership)
-			verificationEscalation.observeOutput(event, eventOperations)
+			verificationEscalation.observeOutput(&record, event, eventOperations)
 			episode.observe(event, normalizedTokenUsage{}, eventOperations)
+			episodeActivitySeen = true
 			record.ToolOutputBytes += event.OutputBytes
 			if event.Truncated {
 				record.TruncatedToolCalls++
@@ -428,6 +505,8 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 		}
 	}
 	finishSkillLoadTask(&record, taskSkillLoads, taskSkillReloads)
+	skillUsage.finish(false)
+	record.SkillUsageAfterLoad = skillUsage.metrics
 	if !episode.StartedAt.IsZero() {
 		record.TaskEpisodes = append(record.TaskEpisodes, episode)
 	}
@@ -508,6 +587,66 @@ func normalizedTokenUsageIncrement(current, previous normalizedTokenUsage, hasPr
 		ReasoningTokens:     max(int64(0), current.ReasoningTokens-previous.ReasoningTokens),
 		TotalTokens:         max(int64(0), current.TotalTokens-previous.TotalTokens),
 	}
+}
+
+// normalizedProviderCostIncrement returns the growth of a cumulative provider
+// cost counter. A counter that went backwards restarted, so its current value
+// is the increment.
+func normalizedProviderCostIncrement(current, previous normalizedProviderCost) normalizedProviderCost {
+	if current.CostUSD < previous.CostUSD ||
+		current.APIDurationMs < previous.APIDurationMs ||
+		current.ToolDurationMs < previous.ToolDurationMs {
+		return current
+	}
+	return normalizedProviderCost{
+		CostUSD:        current.CostUSD - previous.CostUSD,
+		APIDurationMs:  current.APIDurationMs - previous.APIDurationMs,
+		ToolDurationMs: current.ToolDurationMs - previous.ToolDurationMs,
+	}
+}
+
+// providerCostShare attributes provider cost to the repository. Providers
+// report cost as a coarse session-wide counter, so each observed growth is
+// split by the repository's share of the tokens used since the previous
+// observation. With no tokens in between, the current scope decides.
+type providerCostShare struct {
+	tokens        int64
+	inScopeTokens int64
+}
+
+func (share *providerCostShare) addTokens(tokens int64, inScope bool) {
+	share.tokens += tokens
+	if inScope {
+		share.inScopeTokens += tokens
+	}
+}
+
+func (share *providerCostShare) attribute(increment normalizedProviderCost, inScope bool) (normalizedProviderCost, bool) {
+	if increment == (normalizedProviderCost{}) {
+		return normalizedProviderCost{}, false
+	}
+	fraction := 0.0
+	switch {
+	case share.tokens > 0:
+		fraction = float64(share.inScopeTokens) / float64(share.tokens)
+	case inScope:
+		fraction = 1
+	}
+	*share = providerCostShare{}
+	if fraction == 0 {
+		return normalizedProviderCost{}, false
+	}
+	return normalizedProviderCost{
+		CostUSD:        increment.CostUSD * fraction,
+		APIDurationMs:  int64(math.Round(float64(increment.APIDurationMs) * fraction)),
+		ToolDurationMs: int64(math.Round(float64(increment.ToolDurationMs) * fraction)),
+	}, true
+}
+
+func addNormalizedProviderCost(total *normalizedProviderCost, cost normalizedProviderCost) {
+	total.CostUSD += cost.CostUSD
+	total.APIDurationMs += cost.APIDurationMs
+	total.ToolDurationMs += cost.ToolDurationMs
 }
 
 const (
@@ -592,8 +731,10 @@ func newCodexSessionRecord() codexSessionRecord {
 		InlineOrchestrationByTool:    map[string]codexInlineMetrics{},
 		InlineOrchestrationByFamily:  map[string]codexInlineMetrics{},
 		InlineOrchestrationByOwner:   map[string]codexInlineMetrics{},
+		ShellFileEdits:               map[string]codexInlineMetrics{},
 		FailureReasons:               map[string]int{},
 		FailureContexts:              map[string]map[string]int{},
+		ToolRefusals:                 map[string]map[string]int{},
 		ProgressStalls:               map[string]codexWaitMetrics{},
 		ExpectedWaits:                map[string]codexWaitMetrics{},
 		RapidPolls:                   map[string]codexWaitMetrics{},
@@ -770,4 +911,59 @@ func recordOwnedOperationTask(
 		metrics.EstimatedOutputTokens = estimatedTokens(metrics.OutputBytes)
 	}
 	target[operation][task] = metrics
+}
+
+type refusedEditCallKey struct {
+	round int
+	at    time.Time
+}
+
+// refusedEditCallSet holds apply_patch calls whose result was a refusal. The
+// call precedes its result, so the edit trackers need this before the call.
+type refusedEditCallSet map[refusedEditCallKey]int
+
+// Only results up to the report cutoff count, as the index sees no later ones.
+func refusedEditCalls(events []normalizedSessionEvent, until time.Time) refusedEditCallSet {
+	refused := refusedEditCallSet{}
+	for _, event := range events {
+		if event.OccurredAt.After(until) {
+			continue
+		}
+		if event.Kind == sessionEventToolOutput && event.ToolName == "apply_patch" &&
+			knownToolRefusal(event.Refusal) != "" && !event.CallOccurredAt.IsZero() {
+			refused[refusedEditCallKey{event.ToolRound, event.CallOccurredAt}]++
+		}
+	}
+	return refused
+}
+
+// ponytail: parallel edits in one round share a key, so a refusal may skip a
+// sibling edit's targets instead of its own; pair by call identity if the
+// normalized model ever carries one.
+func (refused refusedEditCallSet) consume(event normalizedSessionEvent) bool {
+	if event.Kind != sessionEventToolCall || event.ToolName != "apply_patch" {
+		return false
+	}
+	key := refusedEditCallKey{event.ToolRound, event.OccurredAt}
+	if refused[key] == 0 {
+		return false
+	}
+	refused[key]--
+	return true
+}
+
+// contextProfileSession drops request-context samples from a token stream the
+// rest of the accounting rejects, so the profile never measures it either.
+func contextProfileSession(session normalizedSession, telemetryExcluded bool) normalizedSession {
+	if !telemetryExcluded {
+		return session
+	}
+	events := append([]normalizedSessionEvent(nil), session.Events...)
+	for index := range events {
+		if events[index].Kind == sessionEventToken {
+			events[index].ContextTokens, events[index].ContextWindowTokens = 0, 0
+		}
+	}
+	session.Events = events
+	return session
 }

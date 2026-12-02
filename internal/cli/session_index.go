@@ -282,18 +282,15 @@ func (store *sessionStore) replaceSession(
 		}
 		return nil
 	}
-	result, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO sessions(source_id, cwd, model, reasoning_effort, agent_kind, lineage_key, parent_lineage_key, spawn_status)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-		sourceID,
-		session.CWD,
-		session.Model,
-		session.ReasoningEffort,
-		session.AgentKind,
-		session.LineageKey,
-		session.ParentLineageKey,
-		session.SpawnStatus,
+	result, err := tx.ExecContext(ctx, `INSERT INTO sessions(
+		source_id, cwd, model, reasoning_effort, agent_kind, lineage_key,
+		parent_lineage_key, spawn_status, unrecognized_records,
+		unrecognized_content_blocks
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sourceID, session.CWD, session.Model, session.ReasoningEffort,
+		session.AgentKind, session.LineageKey, session.ParentLineageKey,
+		session.SpawnStatus, session.UnrecognizedRecords,
+		session.UnrecognizedContentBlocks,
 	)
 	if err != nil {
 		return fmt.Errorf("insert indexed session: %w", err)
@@ -303,18 +300,20 @@ func (store *sessionStore) replaceSession(
 		return fmt.Errorf("resolve indexed session ID: %w", err)
 	}
 	statement, err := tx.PrepareContext(ctx, `INSERT INTO events(
-		session_id, sequence, occurred_at_ns, kind, tool_name, family, shape,
+		session_id, sequence, occurred_at_ns, kind, tool_name, family, shape, read_search,
 		nested_tool_context,
 		first_family, last_family, tool_round, call_occurred_at_ns, failed,
-		truncated, output_bytes, failure_reason, failure_context, input_tokens,
+		refusal, truncated, output_bytes, failure_reason, failure_context, input_tokens,
 		cached_input_tokens, uncached_input_tokens, output_tokens,
-		reasoning_tokens, total_tokens, selector_digests, owned_operations,
+		reasoning_tokens, total_tokens, context_tokens, context_window_tokens, compaction_trigger, provider_cost_usd,
+		provider_api_duration_ms, provider_tool_duration_ms, selector_digests,
+		owned_operations,
 		bypassed_operations, owned_flags, owned_flag_tools, operation_task,
 		operation_attribution_ambiguous,
-		operation_continues, targets, guidance_artifacts, inline_bytes, concurrent_batch,
+		operation_continues, targets, guidance_artifacts, inline_bytes, inline_file_edit, concurrent_batch,
 		concurrent_batch_size,
-		diagnostic_json, working_directories, in_repository_scope
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		diagnostic_json, working_directories, in_repository_scope, guidance_read_succeeded
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("prepare indexed session events: %w", err)
 	}
@@ -373,12 +372,14 @@ func (store *sessionStore) replaceSession(
 			event.ToolName,
 			event.Family,
 			event.Shape,
+			boolInt(event.ReadSearch),
 			event.NestedToolContext,
 			event.FirstFamily,
 			event.LastFamily,
 			event.ToolRound,
 			callOccurredAt,
 			boolInt(event.Failed),
+			knownToolRefusal(event.Refusal),
 			boolInt(event.Truncated),
 			event.OutputBytes,
 			event.FailureReason,
@@ -389,6 +390,12 @@ func (store *sessionStore) replaceSession(
 			event.Tokens.OutputTokens,
 			event.Tokens.ReasoningTokens,
 			event.Tokens.TotalTokens,
+			event.ContextTokens,
+			event.ContextWindowTokens,
+			normalizedCompactionTrigger(event.CompactionTrigger),
+			event.Cost.CostUSD,
+			event.Cost.APIDurationMs,
+			event.Cost.ToolDurationMs,
 			string(selectorDigests),
 			string(ownedOperations),
 			string(bypassedOperations),
@@ -400,11 +407,13 @@ func (store *sessionStore) replaceSession(
 			string(targets),
 			string(guidanceArtifacts),
 			event.InlineBytes,
+			boolInt(event.InlineFileEdit),
 			boolInt(event.ConcurrentBatch),
 			event.ConcurrentBatchSize,
 			diagnosticJSON,
 			string(workingDirectories),
 			boolInt(event.InRepositoryScope),
+			boolInt(event.GuidanceReadSucceeded),
 		); err != nil {
 			return fmt.Errorf("insert indexed session event: %w", err)
 		}

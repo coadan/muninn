@@ -11,6 +11,12 @@ const (
 	sessionEventToken      = "token"
 	sessionEventComplete   = "complete"
 	sessionEventCompaction = "compaction"
+	// sessionEventProviderCost carries a provider's cumulative cost. It is
+	// telemetry, not task activity: it never opens, extends, or ends a turn.
+	sessionEventProviderCost = "provider_cost"
+	// sessionEventDelivery is a delivery the provider recorded outside a tool
+	// call, such as a pull request being opened. It carries no identifiers.
+	sessionEventDelivery = "delivery"
 )
 
 // normalizedSession is the provider-neutral boundary between ingestion and
@@ -26,7 +32,12 @@ type normalizedSession struct {
 	LineageKey       string
 	ParentLineageKey string
 	SpawnStatus      string
-	Events           []normalizedSessionEvent
+	// UnrecognizedRecords and UnrecognizedContentBlocks count source records
+	// and message content blocks whose type the adapter does not know. They
+	// make provider format drift visible as numbers; type names are never kept.
+	UnrecognizedRecords       int
+	UnrecognizedContentBlocks int
+	Events                    []normalizedSessionEvent
 }
 
 type normalizedSessionEvent struct {
@@ -36,17 +47,21 @@ type normalizedSessionEvent struct {
 	ToolName                      string
 	Family                        string
 	Shape                         string
+	ReadSearch                    bool // The call's own command reads or searches at any step.
 	NestedToolContext             string
 	FirstFamily                   string
 	LastFamily                    string
 	ToolRound                     int
 	CallOccurredAt                time.Time
 	Failed                        bool
+	GuidanceReadSucceeded         bool // Positive adapter evidence, not merely absence of failure.
+	Refusal                       string
 	Truncated                     bool
 	OutputBytes                   int64
 	FailureReason                 string
 	FailureContext                string
 	Tokens                        normalizedTokenUsage
+	Cost                          normalizedProviderCost // provider_cost events only
 	SelectorDigests               []string
 	CommandCandidates             []ownedCommandInvocation
 	OwnedOperations               []string
@@ -62,10 +77,18 @@ type normalizedSessionEvent struct {
 	Targets                       []string
 	GuidanceArtifacts             []normalizedGuidanceArtifact
 	InlineBytes                   int64
+	InlineFileEdit                bool
 	Diagnostic                    *normalizedDiagnosticObservation
 	WorkingDirectories            []string
 	InRepositoryScope             bool
 	RepositoryScopeKnown          bool
+
+	// ContextTokens is one request's input (including cached input) on a
+	// token event, or the provider's pre-compaction count on a compaction.
+	// Zero means unavailable; cumulative usage is never used as a fallback.
+	ContextTokens       int64
+	ContextWindowTokens int64 // reported model window, not a compaction setting
+	CompactionTrigger   string
 }
 
 // normalizedGuidanceArtifact is a privacy-safe identity for context loaded by
@@ -74,6 +97,25 @@ type normalizedGuidanceArtifact struct {
 	Kind            string `json:"kind"`
 	ID              string `json:"id"`
 	EstimatedTokens int64  `json:"estimatedTokens,omitempty"`
+	// Tool success does not establish that this artifact was read successfully.
+	OutcomeUnconfirmed bool `json:"outcomeUnconfirmed,omitempty"`
+}
+
+// normalizedToolName is the privacy-safe tool name every adapter stores. Claude
+// Code names MCP tools "mcp__<server>__<tool>", and any provider using that form
+// gets the same treatment. Server names can reveal internal systems, so an MCP
+// name becomes "mcp:" plus
+// a short digest of the full name: distinct MCP tools stay separable in
+// per-tool metrics, but neither the server nor the tool name is retained.
+// Ownership selectors still digest the raw name, so a configured toolCalls
+// selector keeps matching.
+func normalizedToolName(name string) string {
+	name = strings.TrimSpace(name)
+	if !strings.HasPrefix(strings.ToLower(name), "mcp__") {
+		return name
+	}
+	// The digest lower-cases its input, so the label ignores case.
+	return "mcp:" + ownershipSelectorDigest("mcp-tool", name)[:8]
 }
 
 func isEditTool(name string) bool {

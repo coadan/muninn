@@ -266,6 +266,24 @@ func TestCodexShellCommandFamilyUsesFixedPrivacySafeLabels(t *testing.T) {
 			want:      "review",
 		},
 		{
+			name:      "workbench review",
+			tool:      "exec_command",
+			arguments: `{"cmd":"node /tools/workbench.mjs review"}`,
+			want:      "review",
+		},
+		{
+			name:      "other script with review argument",
+			tool:      "exec_command",
+			arguments: `{"cmd":"node /tools/other.mjs review"}`,
+			want:      "other shell",
+		},
+		{
+			name:      "workbench check",
+			tool:      "exec_command",
+			arguments: `{"cmd":"node /tools/workbench.mjs check"}`,
+			want:      "other shell",
+		},
+		{
 			name:      "non-shell tool",
 			tool:      "apply_patch",
 			arguments: `{}`,
@@ -687,5 +705,11 @@ func TestCodexToolContinuationReferencesIgnoreArbitraryCommandOutput(t *testing.
 		"const r = await tools.exec_command({cmd:\"go test\"}); if(r.session_id) text(`SESSION_ID=${r.session_id}`);",
 	) {
 		t.Fatal("session-returning wrapper marker was not recognized")
+	}
+}
+
+func TestCodexTaskNameRecognizesClaudeCodeWorktrees(t *testing.T) {
+	if got := codexTaskName("/repo", "/repo/.claude/worktrees/feature-x"); got != "feature-x" {
+		t.Fatalf("task=%q", got)
 	}
 }

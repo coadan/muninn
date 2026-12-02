@@ -49,12 +49,145 @@ contract test. It deliberately uses a non-JSONL filename and verifies both
 direct analysis and SQLite ingestion. Add parser fixtures beside the provider
 for format-specific edge cases.
 
+## Claude Code
+
+`--provider claude` reads Claude Code transcripts from
+`$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`), including the
+`subagents/` transcripts stored beside each session. The adapter lives in
+`internal/cli/claude_discovery.go` and `internal/cli/claude_normalizer.go`, with
+background tasks in `claude_background_tasks.go`, pull-request delivery in
+`claude_delivery.go`, and skill sizes in `claude_guidance.go`.
+
+- Claude Code writes one record per content block and repeats the API
+  message's usage on each; usage is counted once per message ID. Cached input is
+  cache reads; cache creation counts as fresh input. Reasoning tokens are
+  `usage.output_tokens_details.thinking_tokens`. Claude Code counts them inside
+  `output_tokens`, as Codex counts reasoning inside output, so output and total
+  tokens keep the same meaning for both providers. A reasoning count above
+  output is clamped to output. A repeated message whose usage differs only in
+  thinking tokens adds no token event; the change is carried by the next one.
+- The session model and effort are the values used on the most API messages.
+  Effort is each assistant record's `perTurnEffort`, or `effort` when that is
+  absent, because effort can change during a session. Ties go to the
+  alphabetically first label.
+- A root transcript's `cost-state` records hold the Claude Code process's
+  cumulative `totalCostUSD`, `totalAPIDuration`, and `totalToolDuration`. They
+  cover the session's subagents and also side requests that never appear as
+  transcript messages, so they can exceed what transcript usage would price.
+  Subagent transcripts carry none, so cost is never double counted. Each
+  changed cost-state becomes a `provider_cost` event. It has no timestamp, so
+  it is placed at the time of the preceding user, assistant, or compaction
+  record; one before any such record is skipped. `totalDuration` is process
+  wall time including idle time, and `modelUsage` repeats the totals per model,
+  so neither is used. `thinkingDurationMs` on assistant records is not used:
+  reasoning tokens already measure thinking, and the record's relation to API
+  time is not documented.
+- Record types and message content-block types outside the set the adapter
+  knows are counted per session as format drift. Only the counts are kept,
+  never the type names. The known set is the types seen in real transcripts
+  plus a few that Claude Code writes elsewhere (`summary` and `progress`
+  records, and the Messages API's redacted-thinking, server-tool, and document
+  blocks).
+- Tool names map onto the neutral vocabulary shared analysis already uses:
+  `Bash` is `exec_command`; `Edit`, `MultiEdit`, `Write`, and `NotebookEdit`
+  are `apply_patch`; `Agent` (and the older `Task`) is `spawn_agent`; and
+  `SendMessage` is `send_message`. `Read`, `Grep`, and `Glob` keep their names
+  and carry the `file reads` or `search` transition family, which shared
+  analysis counts as discovery. MCP tools (`mcp__<server>__<tool>`) become
+  `mcp:<digest>`, which drops the server and tool names (see
+  `normalizedToolName`). Other tool names are kept only when they match a
+  conservative identifier pattern.
+- A turn ends at an assistant `end_turn`; `compact_boundary` records are
+  compactions. Output saved to a tool-results file counts as truncated.
+- An error result for a call that never ran is a tool refusal, not a tool
+  failure. The adapter maps Claude Code's fixed result prefixes onto the
+  shared labels: "The user doesn't want to ..." is `declined-by-user`;
+  "Permission for this ..." (auto mode or a safety check) and "Permission to
+  use ... has been denied" (a permission rule) are `denied-by-permission`;
+  "PreToolUse:<Tool> hook error" is `blocked-by-hook`. Only the label is kept.
+- A subagent transcript is a `subagent` session whose parent lineage is the
+  digested parent session ID. Session and agent IDs are digested immediately.
+- Claude Code's own task checkouts, `.claude/worktrees/<name>`, are treated as
+  task worktrees like `.worktrees/<name>`: they name the task and are skipped by
+  the repository instruction scan. Because such a checkout is the repository
+  itself, its file targets map to the in-repository path (`pkg/...`, not
+  `.claude/worktrees/<name>/pkg/...`), so reports never show the prefix and one
+  file is one target across task checkouts. This is a directory convention,
+  not a provider branch.
+- Background shells are continuations. A `Bash` result that reports a
+  background task ID (`run_in_background`, or a command moved to the background
+  after its timeout) yields the command (`OperationContinues`). Until the task
+  ends, a `Bash` or `Read` call that references its ID, such as a poll of its
+  output file, is a `wait` that inherits the command's attribution. A poll that
+  fails to read the output (too large, missing, past its end) leaves the task
+  running and is no failure of the command; a failed stop keeps its failure
+  and also leaves the task running. Legacy
+  `TaskOutput` on a shell task is `wait`; a terminal status in its result
+  header resolves the task, including a failure when the status is `failed`.
+  `TaskStop` on one is `write_stdin`, the shared interrupt of a running
+  command, which ends it as `interrupted process`, not a successful test or
+  delivery. The harness's `<task-notification>` for the task ends
+  it too, as a terminal `wait` output that is failed when the status is
+  `failed` (or interrupted when `stopped`) and that times no wait, since the
+  agent was not blocked. A task ends once; repeated notifications add nothing.
+  Outstanding physical poll/stop results after that settlement retain their
+  size and status without settling the operation again. A task that never ends counts
+  as an abandoned continuation.
+- `TaskOutput` and `TaskStop` on a background subagent are `wait_agent` and
+  `interrupt_agent`. A task ID the session has not started keeps the tool's own
+  name.
+- A successful standalone foreground `gh pr create` returning only one PR URL
+  emits a fixed `delivery` at the result's position, using the creation call's
+  working directory. The URL is used transiently to suppress duplicates and is
+  never stored. Shell bundles, background creation, or outputs with extra text
+  provide no creation evidence. `pr-link` bindings add nothing, including
+  delayed bindings after later edits. Shared accounting counts creation only
+  when the task has pending edits; a successful `git push` or
+  configured delivery operation already consumes those edits.
+- Skill sizes come from the current `SKILL.md`: a bare skill ID from the
+  repository's `.claude/skills/<id>` or `$CLAUDE_CONFIG_DIR/skills/<id>` (the
+  repository wins), and a `plugin:skill` ID from `skills/<skill>` under each
+  install path that `plugins/installed_plugins.json` lists for the plugin.
+  Duplicate plugin names use the largest installed artifact deterministically.
+  Organization-synced skills, whose namespace no file names, and nested
+  directory-scoped skills stay unsized.
+- Assistant text and thinking are never decoded. A user string or a
+  `queued_command` attachment's prompt is decoded only when it opens with
+  `<task-notification>`, and then only its task ID and status are read.
+  Other prompts and attachment contents are never parsed into the normalized
+  model. Claude Code has no archive or separate metadata store, so that
+  adapter hook is omitted.
+
 ## Normalization contract
 
 Every event has a provider-independent kind and timestamp. Tool calls and
 outputs share a tool round. Token events contain cumulative
-`normalizedTokenUsage` provider totals.
+`normalizedTokenUsage` provider totals. A provider that reports its own cost
+emits `provider_cost` events with a cumulative `normalizedProviderCost` (USD,
+API milliseconds, tool milliseconds); others emit none, and their reports omit
+provider cost. Cost events are bookkeeping, not activity: shared analysis
+handles them before turn, episode, and session-end accounting. An adapter may count records and content blocks of unknown
+types in `UnrecognizedRecords` and `UnrecognizedContentBlocks`, so format drift
+shows up as a number. Session-level fields (model, effort, agent kind, lineage
+keys, spawn status, and the drift counts) are stored with the session in the
+SQLite index.
 Completion and compaction events are explicit when the source exposes them.
+Token events may also carry `ContextTokens`: one observed request's input,
+including cached input, separately from cumulative usage. Adapters deduplicate
+request observations before normalization; repeated/streamed usage must not
+create additional samples. `ContextWindowTokens` is an optional reported model
+window, not a configured compaction threshold. A compaction event may carry a
+provider-reported pre-compaction count in `ContextTokens` and a fixed
+`CompactionTrigger` (`auto` or `manual`); absent or unsupported metadata remains
+unknown. Shared context profiling owns growth, recovery, and coverage policy.
+Tool names pass through `normalizedToolName`, which replaces MCP names with a
+digest. A tool output that never ran carries a fixed `Refusal` label
+(`declined-by-user`, `denied-by-permission`, or `blocked-by-hook`) instead of
+`Failed`; `internal/cli/tool_refusals.go` owns the labels, accounting, and
+finding. Codex does not yet map its approval rejections onto these labels.
+A `delivery` event marks a delivery the provider records outside any tool call,
+such as a pull request being opened; shared session accounting counts it like a
+successful delivery operation only when the task has pending edits.
 Candidates for commands and paths exist only during normalization and are
 reduced to privacy-safe ownership and repository-relative attribution before
 storage.
@@ -69,7 +202,9 @@ on the provider wire format.
 A provider may resolve current guidance sizes for validated logical IDs after
 cached analysis. Codex searches only its current user, system, plugin, and
 repository-local skill roots and returns the largest matching artifact when a
-logical ID is duplicated. Shared analysis overlays token estimates on summary
+logical ID is duplicated. Claude Code uses project-before-user precedence for
+bare IDs and the largest installed artifact for duplicate plugin IDs (see
+above). Shared analysis overlays token estimates on summary
 and task metrics; historical load and reload counts remain unchanged. Paths
 used for resolution are transient and are never stored or reported. If the
 provider cannot resolve an ID, the stored ingestion-time estimate remains.

@@ -102,8 +102,9 @@ Available Commands:
   doctor    Check detected local providers, config validity, and index status
   init      Scaffold a starter .muninn.json for the repository
 
-Supported session providers: codex, antigravity, or all. The provider boundary
-is explicit so additional harnesses can be added without changing the core.
+Supported session providers: codex, claude, antigravity, or all (--provider).
+The provider boundary is explicit so additional harnesses can be added without
+changing the analysis/reporting core.
 
 Muninn skips prompts and messages. It scans tool calls locally for fixed,
 privacy-safe labels and output volume/status markers. It never prints prompts,

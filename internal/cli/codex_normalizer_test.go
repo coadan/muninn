@@ -28,6 +28,49 @@ func TestCodexRolloutLineNeededSkipsConversationContent(t *testing.T) {
 	}
 }
 
+func TestCodexContextUsesDistinctLastUsageWithoutCumulativeFallback(t *testing.T) {
+	count := func(second int, total int64, last any) any {
+		return map[string]any{"type": "event_msg", "timestamp": claudeFixtureTime(second),
+			"payload": map[string]any{"type": "token_count", "info": map[string]any{
+				"total_token_usage": map[string]any{"input_tokens": total, "total_tokens": total},
+				"last_token_usage":  last, "model_context_window": 2000,
+			}}}
+	}
+	last := func(input int64) any { return map[string]any{"input_tokens": input, "cached_input_tokens": 50} }
+	path := writeCodexSessionFixture(t, t.TempDir(), "context", []any{
+		count(0, 1000, last(100)),
+		count(1, 1000, last(100)),
+		count(2, 1250, last(250)),
+		count(3, 1300, nil), // Legacy cumulative telemetry is not context.
+		count(4, 1400, last(100)),
+		map[string]any{"timestamp": claudeFixtureTime(5), "type": "compacted"},
+		count(6, 1400, last(100)), // A replay after compaction is not a new request.
+		count(7, 1600, last(200)),
+	})
+	session, err := parseCodexNormalizedSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var samples []int64
+	for _, event := range session.Events {
+		if event.Kind == sessionEventToken && event.ContextTokens > 0 {
+			samples = append(samples, event.ContextTokens)
+			if event.ContextWindowTokens != 2000 {
+				t.Fatalf("missing reported window: %+v", event)
+			}
+		}
+	}
+	want := []int64{100, 250, 100, 200}
+	if len(samples) != len(want) {
+		t.Fatalf("samples=%v want=%v", samples, want)
+	}
+	for i := range want {
+		if samples[i] != want[i] {
+			t.Fatalf("samples=%v want=%v", samples, want)
+		}
+	}
+}
+
 func TestParseCodexSessionRetainsOnlyValidatedSkillIdentity(t *testing.T) {
 	skillPath := filepath.Join(t.TempDir(), "evidence-first-planning", "SKILL.md")
 	writeInstructionFixture(t, skillPath, strings.Repeat("x", largeGuidanceArtifactBytes))
@@ -178,5 +221,85 @@ func TestParseCodexSessionPreservesNestedContinuationTool(t *testing.T) {
 		!session.Events[3].OperationContinues ||
 		session.Events[3].Family == "" {
 		t.Fatalf("nested continuation attribution mismatch: %#v", session.Events)
+	}
+}
+
+func TestParseCodexSessionDropsMCPServerNameButKeepsOwnershipSelector(t *testing.T) {
+	for _, call := range []struct {
+		tool    string
+		payload map[string]any
+	}{
+		{"mcp__SECRET-MCP-SERVER__lookup", map[string]any{"name": "mcp__SECRET-MCP-SERVER__lookup"}},
+		// Current Codex rollouts carry the server in a separate namespace, and
+		// an MCP tool may share a built-in tool's name.
+		{"mcp__SECRET-MCP-SERVER__exec_command", map[string]any{"namespace": "mcp__SECRET-MCP-SERVER", "name": "exec_command"}},
+	} {
+		assertCodexMCPNameDropped(t, call.tool, call.payload)
+	}
+}
+
+// Only an MCP namespace joins the tool name; any other value is ignored so it
+// can never reach the index or a report.
+func TestParseCodexSessionIgnoresNonMCPNamespace(t *testing.T) {
+	sessionPath := writeCodexSessionFixture(t, t.TempDir(), "ns", []any{
+		map[string]any{
+			"timestamp": "2026-07-29T08:00:00Z",
+			"type":      "response_item",
+			"payload":   map[string]any{"type": "function_call", "call_id": "c1", "namespace": "/private/SECRET", "name": "exec_command", "arguments": `{"cmd":"true"}`},
+		},
+	})
+	session, err := parseCodexNormalizedSession(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(session.Events) == 0 || session.Events[0].ToolName != "exec_command" {
+		t.Fatalf("events=%#v", session.Events)
+	}
+	for _, event := range session.Events {
+		if strings.Contains(event.ToolName+event.FailureContext+event.NestedToolContext, "SECRET") {
+			t.Fatalf("namespace leaked into stored names: %#v", event)
+		}
+	}
+}
+
+func assertCodexMCPNameDropped(t *testing.T, tool string, call map[string]any) {
+	t.Helper()
+	payload := map[string]any{"type": "function_call", "call_id": "c1", "arguments": `{}`}
+	for key, value := range call {
+		payload[key] = value
+	}
+	sessionPath := writeCodexSessionFixture(t, t.TempDir(), "mcp", []any{
+		map[string]any{
+			"timestamp": "2026-07-29T08:00:00Z",
+			"type":      "response_item",
+			"payload":   payload,
+		},
+		map[string]any{
+			"timestamp": "2026-07-29T08:00:01Z",
+			"type":      "response_item",
+			"payload":   map[string]any{"type": "function_call_output", "call_id": "c1", "output": "Exit code: 1"},
+		},
+	})
+	session, err := parseCodexNormalizedSession(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(session.Events) != 2 {
+		t.Fatalf("events=%#v", session.Events)
+	}
+	// Code Mode exposes tools as identifiers, so a nested MCP name has no hyphen.
+	const nestedTool = "mcp__secret_server__lookup"
+	nested := codexNestedToolContext("exec", `await tools.`+nestedTool+`({}); await tools.web__run({});`)
+	if nested != "nested tools "+normalizedToolName(nestedTool)+" + web__run" {
+		t.Fatalf("nested MCP tool name retained: %q", nested)
+	}
+	for _, event := range session.Events {
+		if event.ToolName != normalizedToolName(tool) ||
+			strings.Contains(event.ToolName+event.FailureContext, "SECRET") {
+			t.Fatalf("MCP server name retained: %#v", event)
+		}
+		if len(event.SelectorDigests) == 0 || event.SelectorDigests[0] != ownershipSelectorDigest("tool", tool) {
+			t.Fatalf("raw-name ownership selector lost: %#v", event.SelectorDigests)
+		}
 	}
 }

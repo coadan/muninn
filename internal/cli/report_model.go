@@ -2,7 +2,7 @@ package cli
 
 import "time"
 
-const codexSessionInsightsSchemaVersion = 114
+const codexSessionInsightsSchemaVersion = 120
 
 type normalizedTokenUsage struct {
 	InputTokens         int64 `json:"inputTokens"`
@@ -11,6 +11,30 @@ type normalizedTokenUsage struct {
 	OutputTokens        int64 `json:"outputTokens"`
 	ReasoningTokens     int64 `json:"reasoningTokens"`
 	TotalTokens         int64 `json:"totalTokens"`
+}
+
+// normalizedProviderCost is a provider-reported cumulative counter carried by
+// provider_cost events: the cost and model and tool wall time the provider
+// itself accounted for. Providers that report none emit no such events.
+type normalizedProviderCost struct {
+	CostUSD        float64 `json:"costUSD"`
+	APIDurationMs  int64   `json:"apiDurationMs"`
+	ToolDurationMs int64   `json:"toolDurationMs"`
+}
+
+// providerCostMetrics aggregates provider-reported cost over the sessions that
+// report it. Sessions without provider cost are not counted as zero cost.
+type providerCostMetrics struct {
+	Sessions int `json:"sessions"`
+	normalizedProviderCost
+}
+
+// providerFormatDriftMetrics counts source records and content blocks of types
+// the provider adapter does not recognize.
+type providerFormatDriftMetrics struct {
+	Sessions                  int `json:"sessions"`
+	UnrecognizedRecords       int `json:"unrecognizedRecords"`
+	UnrecognizedContentBlocks int `json:"unrecognizedContentBlocks"`
 }
 
 type codexTaskInsights struct {
@@ -28,6 +52,8 @@ type codexAggregateMetrics struct {
 	Tokens                       normalizedTokenUsage                         `json:"tokens"`
 	FreshTokens                  int64                                        `json:"freshTokens"`
 	ExcludedTokenStreams         int                                          `json:"excludedTokenTelemetrySessions"`
+	ProviderCost                 providerCostMetrics                          `json:"providerCost,omitzero"`
+	ProviderFormatDrift          providerFormatDriftMetrics                   `json:"providerFormatDrift,omitzero"`
 	ToolCalls                    int                                          `json:"toolCalls"`
 	FailedToolCalls              int                                          `json:"failedToolCalls"`
 	TruncatedToolCalls           int                                          `json:"truncatedToolCalls"`
@@ -57,8 +83,11 @@ type codexAggregateMetrics struct {
 	InlineOrchestrationByTool    map[string]codexInlineMetrics                `json:"inlineOrchestrationByTool"`
 	InlineOrchestrationByFamily  map[string]codexInlineMetrics                `json:"inlineOrchestrationByFamily"`
 	InlineOrchestrationByOwner   map[string]codexInlineMetrics                `json:"inlineOrchestrationByOwner"`
+	ShellFileEdits               map[string]codexInlineMetrics                `json:"shellFileEdits"`
+	ShellFileEditSessions        int                                          `json:"shellFileEditSessions"`
 	FailureReasons               map[string]int                               `json:"failureReasons"`
 	FailureContexts              map[string]map[string]codexOccurrenceMetrics `json:"failureContexts"`
+	ToolRefusals                 map[string]map[string]codexOccurrenceMetrics `json:"toolRefusals"`
 	ProgressStalls               map[string]codexWaitMetrics                  `json:"progressStalls"`
 	ExpectedWaits                map[string]codexWaitMetrics                  `json:"expectedWaits"`
 	RapidPolls                   map[string]codexWaitMetrics                  `json:"rapidPolls"`
@@ -108,14 +137,15 @@ type codexOccurrenceMetrics struct {
 }
 
 type guidanceLoadMetrics struct {
-	Loads                    int   `json:"loads"`
-	Tasks                    int   `json:"tasks"`
-	Reloads                  int   `json:"reloads"`
-	ReloadTasks              int   `json:"reloadTasks"`
-	EstimatedTokens          int64 `json:"estimatedTokens,omitempty"`
-	EstimatedLoadedTokens    int64 `json:"estimatedLoadedTokens,omitempty"`
-	EstimatedRedundantTokens int64 `json:"estimatedRedundantTokens,omitempty"`
-	RedundantLoadPercent     int   `json:"redundantLoadPercent,omitempty"`
+	Loads                    int               `json:"loads"`
+	Tasks                    int               `json:"tasks"`
+	Reloads                  int               `json:"reloads"`
+	ReloadTasks              int               `json:"reloadTasks"`
+	EstimatedTokens          int64             `json:"estimatedTokens,omitempty"`
+	EstimatedLoadedTokens    int64             `json:"estimatedLoadedTokens,omitempty"`
+	EstimatedRedundantTokens int64             `json:"estimatedRedundantTokens,omitempty"`
+	RedundantLoadPercent     int               `json:"redundantLoadPercent,omitempty"`
+	UsageAfterLoad           skillUsageMetrics `json:"usageAfterLoad,omitzero"`
 }
 
 type ownedOperationRetryMetrics struct {
@@ -177,27 +207,29 @@ type codexSessionInsightsSummary struct {
 }
 
 type codexSessionInsightsReport struct {
-	SchemaVersion  int                            `json:"schemaVersion"`
-	DetailLevel    string                         `json:"detailLevel"`
-	Provider       string                         `json:"provider"`
-	GeneratedAt    string                         `json:"generatedAt"`
-	Since          string                         `json:"since"`
-	AnalysisScope  sessionAnalysisScope           `json:"analysisScope"`
-	WorkspaceRoot  string                         `json:"-"`
-	SessionDirs    []string                       `json:"-"`
-	Instructions   repositoryInstructionFootprint `json:"instructions"`
-	Decretion      []decretionCandidate           `json:"decretionCandidates,omitempty"`
-	Summary        codexSessionInsightsSummary    `json:"summary"`
-	Tasks          []codexTaskInsights            `json:"tasks"`
-	Interventions  []sessionIntervention          `json:"interventions"`
-	Findings       []sessionFinding               `json:"findings"`
-	Outcomes       completionEpisodeAnalysis      `json:"outcomes"`
-	Profiles       modelEffortAnalysis            `json:"profiles"`
-	Delegation     delegationAnalysis             `json:"delegation"`
-	Diagnostics    diagnosticFailureAnalysis      `json:"diagnostics"`
-	taskEpisodes   []codexTaskEpisode
-	sessionRecords []codexSessionRecord
-	operationTasks map[string]map[string]codexOwnedOperationMetrics
+	SchemaVersion    int                            `json:"schemaVersion"`
+	DetailLevel      string                         `json:"detailLevel"`
+	Provider         string                         `json:"provider"`
+	GeneratedAt      string                         `json:"generatedAt"`
+	Since            string                         `json:"since"`
+	AnalysisScope    sessionAnalysisScope           `json:"analysisScope"`
+	WorkspaceRoot    string                         `json:"-"`
+	SessionDirs      []string                       `json:"-"`
+	Instructions     repositoryInstructionFootprint `json:"instructions"`
+	WorkbenchReviews *workbenchReviewSummary        `json:"workbenchReviews,omitempty"`
+	Decretion        []decretionCandidate           `json:"decretionCandidates,omitempty"`
+	Summary          codexSessionInsightsSummary    `json:"summary"`
+	Tasks            []codexTaskInsights            `json:"tasks"`
+	Interventions    []sessionIntervention          `json:"interventions"`
+	Findings         []sessionFinding               `json:"findings"`
+	Outcomes         completionEpisodeAnalysis      `json:"outcomes"`
+	Profiles         modelEffortAnalysis            `json:"profiles"`
+	Delegation       delegationAnalysis             `json:"delegation"`
+	Diagnostics      diagnosticFailureAnalysis      `json:"diagnostics"`
+	ContextProfile   contextProfileAnalysis         `json:"contextProfile"`
+	taskEpisodes     []codexTaskEpisode
+	sessionRecords   []codexSessionRecord
+	operationTasks   map[string]map[string]codexOwnedOperationMetrics
 }
 
 type decretionCandidate struct {
@@ -225,6 +257,7 @@ type sessionAnalysisScope struct {
 }
 
 type codexSessionRecord struct {
+	ContextProfile               sessionContextProfile
 	SourcePath                   string
 	CWD                          string
 	Task                         string
@@ -240,6 +273,10 @@ type codexSessionRecord struct {
 	Compactions                  int
 	Tokens                       normalizedTokenUsage
 	TokenTelemetryExcluded       bool
+	ProviderCost                 normalizedProviderCost
+	ProviderCostReported         bool
+	UnrecognizedRecords          int
+	UnrecognizedContentBlocks    int
 	ToolCalls                    int
 	FailedToolCalls              int
 	TruncatedToolCalls           int
@@ -270,14 +307,17 @@ type codexSessionRecord struct {
 	SkillReloads                 map[string]int
 	SkillReloadTasks             map[string]int
 	SkillInstructionTokens       map[string]int64
+	SkillUsageAfterLoad          map[string]skillUsageMetrics
 	InlineOrchestrationCalls     int
 	InlineOrchestrationBytes     int64
 	InlineOrchestrationMaxBytes  int64
 	InlineOrchestrationByTool    map[string]codexInlineMetrics
 	InlineOrchestrationByFamily  map[string]codexInlineMetrics
 	InlineOrchestrationByOwner   map[string]codexInlineMetrics
+	ShellFileEdits               map[string]codexInlineMetrics
 	FailureReasons               map[string]int
 	FailureContexts              map[string]map[string]int
+	ToolRefusals                 map[string]map[string]int
 	ProgressStalls               map[string]codexWaitMetrics
 	ExpectedWaits                map[string]codexWaitMetrics
 	RapidPolls                   map[string]codexWaitMetrics

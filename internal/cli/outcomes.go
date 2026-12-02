@@ -131,6 +131,9 @@ func (episode *codexTaskEpisode) observePhase(
 	if event.Kind == sessionEventToolOutput {
 		phase = episode.phaseForToolOutput(event, operations)
 	}
+	if event.Kind == sessionEventDelivery {
+		phase = "delivery"
+	}
 	metrics := episode.Phases[phase]
 	switch event.Kind {
 	case sessionEventToken:
@@ -147,13 +150,13 @@ func (episode *codexTaskEpisode) observePhase(
 			len(downstreamCheckIDs(event, operations)) > 0 {
 			episode.reworkActive = true
 		}
-		if !event.Failed && !event.OperationContinues && deliveryOperation(event, operations) {
-			episode.delivered = true
-			episode.reworkActive = false
-			episode.editSinceDelivery = false
-		}
 	case sessionEventCompaction:
 		metrics.Compactions++
+	}
+	if completedDelivery(event, operations) {
+		episode.delivered = true
+		episode.reworkActive = false
+		episode.editSinceDelivery = false
 	}
 	episode.Phases[phase] = metrics
 }
@@ -239,6 +242,13 @@ func discoveryOperation(event normalizedSessionEvent, operations []string) bool 
 	switch event.Family {
 	case "search", "file reads", "git inspect", "bounded task inspect":
 		return true
+	case "":
+		// A dedicated (non-shell) search or read tool carries only its
+		// transition family.
+		if event.FirstFamily == "search" || event.FirstFamily == "file reads" ||
+			event.LastFamily == "search" || event.LastFamily == "file reads" {
+			return true
+		}
 	}
 	for _, operation := range operations {
 		name := operation[strings.LastIndex(operation, "/")+1:]

@@ -137,6 +137,10 @@ func (tracker *downstreamQualityTracker) observe(event normalizedSessionEvent, o
 		tracker.observeEdit(event)
 		return
 	}
+	if event.Kind == sessionEventDelivery {
+		tracker.observeDelivery(event)
+		return
+	}
 	if event.Kind != sessionEventToolOutput || event.OperationContinues {
 		return
 	}
@@ -412,8 +416,7 @@ func (tracker *deliveryReworkTracker) observe(event normalizedSessionEvent, oper
 			tracker.reviewAfterLatestEdit = true
 		}
 	}
-	if event.Kind == sessionEventToolOutput && !event.Failed && !event.OperationContinues &&
-		deliveryOperation(event, operations) {
+	if completedDelivery(event, operations) {
 		tracker.observeDelivery()
 		return
 	}
@@ -874,6 +877,16 @@ func reworkTargetScope(target string) string {
 	return "(root)"
 }
 
+// completedDelivery reports a delivery that finished: a successful delivery
+// operation, or a delivery the provider recorded directly.
+func completedDelivery(event normalizedSessionEvent, operations []string) bool {
+	if event.Kind == sessionEventDelivery {
+		return true
+	}
+	return event.Kind == sessionEventToolOutput && !event.Failed && !event.OperationContinues &&
+		deliveryOperation(event, operations)
+}
+
 func deliveryOperation(event normalizedSessionEvent, operations []string) bool {
 	if event.Family == "delivery" {
 		return true
@@ -906,7 +919,7 @@ func reviewOperation(event normalizedSessionEvent, operations []string) bool {
 		}
 	}
 	for _, operation := range operations {
-		if strings.HasSuffix(operation, "/comments") || strings.HasSuffix(operation, "/comments-wait") {
+		if strings.HasSuffix(operation, "/review") || strings.HasSuffix(operation, "/comments") || strings.HasSuffix(operation, "/comments-wait") {
 			return true
 		}
 	}
