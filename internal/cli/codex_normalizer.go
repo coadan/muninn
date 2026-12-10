@@ -34,7 +34,12 @@ type codexRolloutPayload struct {
 	Namespace      string `json:"namespace"`
 	Arguments      string `json:"arguments"`
 	Input          string `json:"input"`
-	Info           struct {
+	// TurnAttribution is read only to tell whether another agent started a
+	// turn; the path itself is never kept.
+	TurnAttribution struct {
+		InitiatingAgentPath json.RawMessage `json:"initiating_agent_path"`
+	} `json:"turn_attribution"`
+	Info struct {
 		LastTokenUsage *struct {
 			InputTokens int64 `json:"input_tokens"`
 		} `json:"last_token_usage"`
@@ -70,6 +75,7 @@ func codexRolloutLineNeeded(line []byte) bool {
 		bytes.Contains(line, []byte(`"type":"compacted"`)) ||
 		bytes.Contains(line, []byte(`"type":"context_compacted"`)) ||
 		bytes.Contains(line, []byte(`"type":"token_count"`)) ||
+		bytes.Contains(line, []byte(`"type":"task_started"`)) ||
 		bytes.Contains(line, []byte(`"type":"task_complete"`)) ||
 		bytes.Contains(line, []byte(`"type":"task_completed"`)) ||
 		bytes.Contains(line, []byte(`"type":"function_call"`)) ||
@@ -119,6 +125,14 @@ func parseCodexNormalizedSession(path string) (normalizedSession, error) {
 			applyCodexSessionMeta(&session, payload)
 		case "event_msg":
 			switch payload.Type {
+			case "task_started":
+				sequence++
+				session.Events = append(session.Events, normalizedSessionEvent{
+					Sequence:    sequence,
+					OccurredAt:  timestamp,
+					Kind:        sessionEventTurnStart,
+					TurnTrigger: codexTurnTrigger(payload),
+				})
 			case "task_complete", "task_completed":
 				sequence++
 				session.Events = append(session.Events, normalizedSessionEvent{
@@ -368,4 +382,15 @@ func appendNormalizedCompaction(session *normalizedSession, sequence *int, last 
 		Kind:       sessionEventCompaction,
 	})
 	*last = timestamp
+}
+
+// codexTurnTrigger labels a Codex turn. A rollout says when another agent
+// started a turn; it does not say whether a person or an automation started
+// the others, so those stay unclassified.
+func codexTurnTrigger(payload codexRolloutPayload) string {
+	path := bytes.TrimSpace(payload.TurnAttribution.InitiatingAgentPath)
+	if len(path) > 0 && !bytes.Equal(path, []byte("null")) && !bytes.Equal(path, []byte(`""`)) {
+		return turnTriggerAgent
+	}
+	return turnTriggerUnclassified
 }

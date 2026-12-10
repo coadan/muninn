@@ -112,14 +112,16 @@ func parseAntigravityNormalizedSession(path string) (normalizedSession, error) {
 					}
 					sequence++
 					session.Events = append(session.Events, normalizedSessionEvent{
-						Sequence:                      sequence,
-						OccurredAt:                    timestamp,
-						Kind:                          sessionEventToolOutput,
-						ToolName:                      descriptor.Name,
-						Family:                        descriptor.Family,
-						Shape:                         descriptor.Shape,
-						ToolRound:                     descriptor.ToolRound,
-						CallOccurredAt:                descriptor.OccurredAt,
+						Sequence:       sequence,
+						OccurredAt:     timestamp,
+						Kind:           sessionEventToolOutput,
+						ToolName:       descriptor.Name,
+						Family:         descriptor.Family,
+						Shape:          descriptor.Shape,
+						ToolRound:      descriptor.ToolRound,
+						CallOccurredAt: descriptor.OccurredAt,
+						// The agent was not waiting on this completion.
+						Unblocked:                     true,
 						Failed:                        failed,
 						Truncated:                     antigravityToolOutputTruncated(resultBody, step.TruncatedFields),
 						OutputBytes:                   int64(len([]byte(resultBody))),

@@ -167,6 +167,44 @@ provider wrote it. Cost is not divided across individual completed tasks in
 whose type the provider adapter does not recognize. A non-zero value after a
 provider update means some telemetry may be missing; it reports counts only.
 
+## Time ledger
+
+`summary.timeLedger` (and each task's `timeLedger`) accounts for every second
+of each session's analyzed span, from its first to its last in-scope event in
+the window. Each gap between consecutive events goes to one bucket, and the
+reported bucket seconds are rounded so that they sum to `spanSeconds`.
+
+- `awaySeconds`: gaps longer than `awayThresholdSeconds` (one hour), whatever
+  else held. A session left open overnight lands here.
+- `otherRepositorySeconds`: the session's foreground work was in another
+  repository when the gap began. That work's events still bound gaps, but it
+  never starts or ends the span.
+- `toolSeconds`: a foreground tool call of this repository was running, from
+  the call to its recorded result, also when the result came after the
+  window. A call with no recorded result (interrupted, or still running in a
+  live or cut-off transcript) is not tool time; that time counts as model
+  time. A gap a call covers in part is split, and only the covered part is
+  tool time. A background task's completion notification is never tool time:
+  the agent was not waiting on it, and the wait for it shows up under
+  `waitingSeconds`. A call that waited for a person's approval counts as
+  tool time.
+- `waitingSeconds`: the session was idle, split by what opened the next turn:
+  `person`, `ci-event`, `background-task`, `peer-session` (a message from
+  another session), `agent` (a parent agent), `harness` (the agent harness
+  re-prompting), or `unclassified` (the provider does not say, or the gap
+  ended at an event that opens no turn).
+- `modelSeconds`: a turn was under way and no tool was running: the model's
+  response time and harness overhead. A turn ends at a completion; an
+  opener or a tool call starts one again (token usage alone does not). A
+  window opens mid-turn unless a completion came after the last opener or
+  tool call before it.
+
+`turnOpeners` counts turns by trigger, with the distribution of the idle wait
+before each one that was charged to waiting. Spans of parallel sessions and
+subagents add up, as `durationSeconds` does. The text format prints the same
+split as shares of the span. Claude Code and Codex mark turns; other providers
+report all idle time as `unclassified`.
+
 ## Inspect failure events
 
 `muninn failures` returns a bounded, privacy-safe event timeline for one

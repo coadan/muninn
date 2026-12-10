@@ -80,9 +80,11 @@ func newCodexAggregateMetrics() codexAggregateMetrics {
 
 func finishSessionInsightsReport(report *codexSessionInsightsReport, taskMap map[string]*codexTaskInsights) {
 	finishGuidanceLoadMetrics(report.Summary.SkillLoads)
+	report.Summary.TimeLedger.finish()
 	report.Tasks = make([]codexTaskInsights, 0, len(taskMap))
 	for _, task := range taskMap {
 		finishGuidanceLoadMetrics(task.SkillLoads)
+		task.TimeLedger.finish()
 		report.Tasks = append(report.Tasks, *task)
 	}
 	sort.Slice(report.Tasks, func(i, j int) bool {
@@ -166,6 +168,9 @@ func addCodexRecordMetrics(target *codexAggregateMetrics, record codexSessionRec
 		target.IncompleteSessions++
 	}
 	target.DurationSeconds += codexSessionDuration(record)
+	if record.TimeLedgerObserved {
+		target.TimeLedger.add(record.TimeAccount)
+	}
 	target.Compactions += record.Compactions
 	if record.Compactions > 0 {
 		target.SessionsWithCompactions++

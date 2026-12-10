@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 )
 
@@ -37,6 +38,9 @@ func writeAnalysisTextReport(w io.Writer, report codexSessionInsightsReport) err
 		formatCodexCount(s.ToolOutputTokens),
 		formatCodexCount(s.ToolOutputBytes),
 	)
+	if line := timeLedgerTextLine(s.TimeLedger); line != "" {
+		fmt.Fprintln(w, line)
+	}
 	if report.Instructions.RootFiles > 0 || report.Instructions.ScopedFiles > 0 {
 		fmt.Fprintf(
 			w,
@@ -142,4 +146,42 @@ func writeComparisonTextReport(w io.Writer, baseline, current codexSessionInsigh
 		fmt.Fprintf(w, "  - [RESOLVED] %s (%s)\n", item.Title, item.PrimarySignal)
 	}
 	return nil
+}
+
+// timeLedgerTextLine renders where session time went as shares of the span,
+// with waiting split by what opened the next turn, largest first.
+func timeLedgerTextLine(ledger timeLedgerMetrics) string {
+	if ledger.SpanSeconds <= 0 {
+		return ""
+	}
+	share := func(seconds int64) string {
+		return fmt.Sprintf("%.0f%%", 100*float64(seconds)/float64(ledger.SpanSeconds))
+	}
+	waiting := int64(0)
+	triggers := make([]string, 0, len(ledger.WaitingSeconds))
+	for trigger, seconds := range ledger.WaitingSeconds {
+		waiting += seconds
+		triggers = append(triggers, trigger)
+	}
+	sort.Slice(triggers, func(i, j int) bool {
+		if ledger.WaitingSeconds[triggers[i]] != ledger.WaitingSeconds[triggers[j]] {
+			return ledger.WaitingSeconds[triggers[i]] > ledger.WaitingSeconds[triggers[j]]
+		}
+		return triggers[i] < triggers[j]
+	})
+	parts := make([]string, 0, len(triggers))
+	for _, trigger := range triggers {
+		parts = append(parts, trigger+" "+share(ledger.WaitingSeconds[trigger]))
+	}
+	line := fmt.Sprintf(
+		"Time: %.1fh span | model %s | tool %s | waiting %s",
+		float64(ledger.SpanSeconds)/3600, share(ledger.ModelSeconds), share(ledger.ToolSeconds), share(waiting),
+	)
+	if len(parts) > 0 {
+		line += " (" + strings.Join(parts, ", ") + ")"
+	}
+	if ledger.OtherRepositorySeconds > 0 {
+		line += " | other repositories " + share(ledger.OtherRepositorySeconds)
+	}
+	return line + fmt.Sprintf(" | away %s (gaps over %s)", share(ledger.AwaySeconds), formatDurationSeconds(ledger.AwayThresholdSeconds))
 }

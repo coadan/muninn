@@ -28,7 +28,8 @@ import (
 // "send_message". MCP tools become "mcp:<digest>" (see normalizedToolName).
 // Other tools keep their (validated) names. Background tasks
 // map onto continuations (claude_background_tasks.go) and pull-request creation
-// onto delivery events (claude_delivery.go).
+// onto delivery events (claude_delivery.go), and turn-opening user records
+// onto turn_start events (claude_turns.go).
 
 var claudeToolNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 
@@ -44,6 +45,13 @@ type claudeRecord struct {
 	Effort        string          `json:"effort"`
 	PerTurnEffort string          `json:"perTurnEffort"`
 	ToolUseResult json.RawMessage `json:"toolUseResult"`
+	// IsMeta, IsCompactSummary and Origin classify turn-opening user records
+	// (claude_turns.go). Origin stays raw so a non-object value never fails
+	// the record; only its kind is ever read.
+	IsMeta           bool            `json:"isMeta"`
+	IsCompactSummary bool            `json:"isCompactSummary"`
+	Origin           json.RawMessage `json:"origin"`
+	UUID             string          `json:"uuid"` // dedupes replayed turn openers only
 	// Attachment is read only for a queued task notification.
 	Attachment struct {
 		Type   string          `json:"type"`
@@ -178,6 +186,7 @@ func parseClaudeNormalizedSession(path string) (normalizedSession, error) {
 	contextByMessage := map[string]int{}
 	completed := map[string]bool{}
 	seenMessages := map[string]bool{}
+	openedTurns := map[string]bool{}
 	models := map[string]int{}
 	efforts := map[string]int{}
 	var total claudeUsage
@@ -317,6 +326,14 @@ func parseClaudeNormalizedSession(path string) (normalizedSession, error) {
 				emit(event)
 			}
 		case record.Type == "user":
+			if trigger, ok := claudeTurnTrigger(record); ok && !openedTurns[record.UUID] {
+				if record.UUID != "" {
+					// A resumed transcript can repeat the records that opened
+					// earlier turns.
+					openedTurns[record.UUID] = true
+				}
+				emit(normalizedSessionEvent{OccurredAt: timestamp, Kind: sessionEventTurnStart, TurnTrigger: trigger})
+			}
 			if event, ok := background.notificationEvent(record.Message.Content, timestamp); ok {
 				emit(event)
 				continue

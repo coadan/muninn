@@ -305,7 +305,7 @@ func (store *sessionStore) replaceSession(
 		first_family, last_family, tool_round, call_occurred_at_ns, failed,
 		refusal, truncated, output_bytes, failure_reason, failure_context, input_tokens,
 		cached_input_tokens, uncached_input_tokens, output_tokens,
-		reasoning_tokens, total_tokens, context_tokens, context_window_tokens, compaction_trigger, provider_cost_usd,
+		reasoning_tokens, total_tokens, context_tokens, context_window_tokens, compaction_trigger, turn_trigger, unblocked, provider_cost_usd,
 		provider_api_duration_ms, provider_tool_duration_ms, selector_digests,
 		owned_operations,
 		bypassed_operations, owned_flags, owned_flag_tools, operation_task,
@@ -313,7 +313,7 @@ func (store *sessionStore) replaceSession(
 		operation_continues, targets, guidance_artifacts, inline_bytes, inline_file_edit, concurrent_batch,
 		concurrent_batch_size,
 		diagnostic_json, working_directories, in_repository_scope, guidance_read_succeeded
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("prepare indexed session events: %w", err)
 	}
@@ -393,6 +393,8 @@ func (store *sessionStore) replaceSession(
 			event.ContextTokens,
 			event.ContextWindowTokens,
 			normalizedCompactionTrigger(event.CompactionTrigger),
+			turnTriggerColumn(event),
+			boolInt(event.Unblocked),
 			event.Cost.CostUSD,
 			event.Cost.APIDurationMs,
 			event.Cost.ToolDurationMs,
@@ -429,4 +431,13 @@ func boolInt(value bool) int {
 		return 1
 	}
 	return 0
+}
+
+// turnTriggerColumn keeps the index to the fixed trigger vocabulary, whatever
+// an adapter set.
+func turnTriggerColumn(event normalizedSessionEvent) string {
+	if event.Kind != sessionEventTurnStart {
+		return ""
+	}
+	return normalizedTurnTrigger(event.TurnTrigger)
 }

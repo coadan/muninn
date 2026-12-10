@@ -143,7 +143,31 @@ func TestAntigravitySystemTaskCompletionClosesContinuation(t *testing.T) {
 	if len(report.Summary.AbandonedContinuations) != 0 {
 		t.Fatalf("expected 0 abandoned continuations after SYSTEM_MESSAGE completion, got %+v", report.Summary.AbandonedContinuations)
 	}
+	// The agent was not blocked on the background build: only the launch
+	// (0-1s) is tool time, and the rest of the 6s span is the model's.
+	if ledger := report.Summary.TimeLedger; ledger.ToolSeconds != 1 || ledger.ModelSeconds != 5 || ledger.SpanSeconds != 6 {
+		t.Fatalf("time ledger: span=%d tool=%d model=%d", ledger.SpanSeconds, ledger.ToolSeconds, ledger.ModelSeconds)
+	}
 	if report.Summary.FailureReasons["compile or build error"] != 1 {
 		t.Fatalf("expected compile or build error failure from async task, got %+v", report.Summary.FailureReasons)
+	}
+
+	// A window that opens after the launch holds only the notification: the
+	// failure belongs to the call's own window, not to this one.
+	later, err := analyzeProviderSessions(
+		provider,
+		discovery,
+		repoRoot,
+		base.Add(2*time.Second),
+		base.Add(time.Minute),
+		"",
+		ownershipCatalog{},
+		provider.Metadata(discovery),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if later.Summary.FailureReasons["compile or build error"] != 0 {
+		t.Fatalf("a pre-window launch counted its failure in a later window: %+v", later.Summary.FailureReasons)
 	}
 }

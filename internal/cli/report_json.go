@@ -11,6 +11,7 @@ type compactSessionSummary struct {
 	CompletedSessions      int                        `json:"completedSessions"`
 	IncompleteSessions     int                        `json:"incompleteSessions"`
 	DurationSeconds        int64                      `json:"durationSeconds"`
+	TimeLedger             timeLedgerMetrics          `json:"timeLedger,omitzero"`
 	Compactions            int                        `json:"compactions"`
 	SessionsWithCompaction int                        `json:"sessionsWithCompactions"`
 	Tokens                 normalizedTokenUsage       `json:"tokens"`
@@ -168,6 +169,7 @@ func analysisJSONPayload(report codexSessionInsightsReport, detailed bool) any {
 			CompletedSessions:      summary.CompletedSessions,
 			IncompleteSessions:     summary.IncompleteSessions,
 			DurationSeconds:        summary.DurationSeconds,
+			TimeLedger:             summary.TimeLedger,
 			Compactions:            summary.Compactions,
 			SessionsWithCompaction: summary.SessionsWithCompactions,
 			Tokens:                 summary.Tokens,

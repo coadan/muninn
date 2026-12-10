@@ -56,7 +56,8 @@ for format-specific edge cases.
 `subagents/` transcripts stored beside each session. The adapter lives in
 `internal/cli/claude_discovery.go` and `internal/cli/claude_normalizer.go`, with
 background tasks in `claude_background_tasks.go`, pull-request delivery in
-`claude_delivery.go`, and skill sizes in `claude_guidance.go`.
+`claude_delivery.go`, skill sizes in `claude_guidance.go`, and turn openers in
+`claude_turns.go`.
 
 - Claude Code writes one record per content block and repeats the API
   message's usage on each; usage is counted once per message ID. Cached input is
@@ -98,7 +99,14 @@ background tasks in `claude_background_tasks.go`, pull-request delivery in
   `normalizedToolName`). Other tool names are kept only when they match a
   conservative identifier pattern.
 - A turn ends at an assistant `end_turn`; `compact_boundary` records are
-  compactions. Output saved to a tool-results file counts as truncated.
+  compactions. A user record that opens a turn becomes a `turn_start`: its
+  trigger comes from the structured `origin.kind` (`human`, `task-notification`,
+  `peer`; another kind is `harness`), else from the subagent marker (`agent`)
+  or the harness tag a string opens with (`<ci-monitor-event>` is `ci-event`,
+  `<system-reminder>` is `harness`). Tool results, meta records without an
+  origin, compaction summaries, and local-command echoes open no turn (Claude
+  Code marks every peer message as meta, so the origin decides first); a record a resumed
+  transcript repeats opens none again. Output saved to a tool-results file counts as truncated.
 - An error result for a call that never ran is a tool refusal, not a tool
   failure. The adapter maps Claude Code's fixed result prefixes onto the
   shared labels: "The user doesn't want to ..." is `declined-by-user`;
@@ -154,8 +162,10 @@ background tasks in `claude_background_tasks.go`, pull-request delivery in
 - Assistant text and thinking are never decoded. A user string or a
   `queued_command` attachment's prompt is decoded only when it opens with
   `<task-notification>`, and then only its task ID and status are read.
-  Other prompts and attachment contents are never parsed into the normalized
-  model. Claude Code has no archive or separate metadata store, so that
+  Turn openers are labelled from the origin's kind, the record's flags, and
+  the name of a leading tag read from the raw bytes; the origin's other fields
+  and the prompt are not kept. Other prompts and attachment contents are never
+  parsed into the normalized model. Claude Code has no archive or separate metadata store, so that
   adapter hook is omitted.
 
 ## Normalization contract
@@ -185,6 +195,20 @@ digest. A tool output that never ran carries a fixed `Refusal` label
 (`declined-by-user`, `denied-by-permission`, or `blocked-by-hook`) instead of
 `Failed`; `internal/cli/tool_refusals.go` owns the labels, accounting, and
 finding. Codex does not yet map its approval rejections onto these labels.
+A `turn_start` event marks a record that opens a turn, with a fixed
+`TurnTrigger` (`person`, `ci-event`, `background-task`, `peer-session`,
+`agent`, `harness`, or `unclassified`) saying what woke the session. Only the
+time ledger (`internal/cli/session_time_ledger.go`) reads it; task, skill, and
+outcome accounting skip it. A provider without turn markers emits none, and
+its idle time stays unclassified. Codex emits one per `task_started`: `agent`
+when its turn attribution names an initiating agent (the path is not kept),
+otherwise `unclassified`, since a rollout does not say whether a person or an
+automation started the turn.
+`Unblocked` marks a tool result the agent was not waiting on, such as a
+background task's completion notification (Claude Code's
+`<task-notification>`, Antigravity's task-finished system message). It keeps
+its originating call time for window attribution; the time ledger never
+counts it as tool time or as the answer to another open call.
 A `delivery` event marks a delivery the provider records outside any tool call,
 such as a pull request being opened; shared session accounting counts it like a
 successful delivery operation only when the task has pending edits.

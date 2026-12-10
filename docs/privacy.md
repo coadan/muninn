@@ -21,7 +21,9 @@ apart and comparable across machines, but someone who guesses a name can confirm
 the guess by hashing it. A configured `toolCalls` selector still matches the raw
 name through its digest. A tool call that never ran because the user declined
 it, a permission policy denied it, or a hook blocked it retains only a fixed
-refusal label, never the refusal message. External diagnostic fingerprints are
+refusal label, never the refusal message. A turn opener retains only a fixed
+trigger label (such as `person` or `ci-event`), never the prompt or the
+sender. External diagnostic fingerprints are
 rehashed. Structured diagnostics may retain validated repository-relative
 test-file paths, but never raw reports, grep text, test titles, database names,
 servers, absolute paths, or failure messages.

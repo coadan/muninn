@@ -30,6 +30,16 @@ func TestSessionStoreReusesUnchangedSourcesAndMatchesDirectAnalysis(t *testing.T
 			"type":      "session_meta",
 			"payload":   map[string]any{"cwd": repositoryRoot},
 		},
+		// A turn another agent started: the index must keep its trigger
+		// for the time ledger to match direct analysis.
+		map[string]any{
+			"timestamp": "2026-07-24T08:00:00.500Z",
+			"type":      "event_msg",
+			"payload": map[string]any{
+				"type":             "task_started",
+				"turn_attribution": map[string]any{"initiating_agent_path": "/root/worker"},
+			},
+		},
 		map[string]any{
 			"timestamp": "2026-07-24T08:00:01Z",
 			"type":      "response_item",
@@ -528,4 +538,341 @@ func TestSessionStorePrunesSourcesMissingFromCompleteDiscovery(t *testing.T) {
 	if sources != 0 {
 		t.Fatalf("complete discovery retained %d stale sources", sources)
 	}
+}
+
+// A turn opener after the last pre-window completion must not hide that
+// completion from the index: direct analysis skips openers when it decides
+// whether the first window task is left-censored.
+func TestSessionStoreIgnoresTurnOpenersWhenRestoringEpisodeCensoring(t *testing.T) {
+	sessionsDir := t.TempDir()
+	repositoryRoot := filepath.Join(t.TempDir(), "repository")
+	usage := func(total int) map[string]any {
+		return map[string]any{"type": "token_count", "info": map[string]any{"total_token_usage": map[string]any{
+			"input_tokens": total, "cached_input_tokens": 0, "output_tokens": 0, "total_tokens": total,
+		}}}
+	}
+	writeCodexSessionFixture(t, sessionsDir, "censoring", []any{
+		map[string]any{"timestamp": "2026-07-23T08:00:00Z", "type": "session_meta", "payload": map[string]any{"cwd": repositoryRoot}},
+		map[string]any{"timestamp": "2026-07-23T08:00:01Z", "type": "event_msg", "payload": usage(10)},
+		map[string]any{"timestamp": "2026-07-23T08:00:02Z", "type": "event_msg", "payload": map[string]any{"type": "task_complete"}},
+		map[string]any{"timestamp": "2026-07-23T08:00:03Z", "type": "event_msg", "payload": map[string]any{"type": "task_started"}},
+		map[string]any{"timestamp": "2026-07-24T08:00:00Z", "type": "event_msg", "payload": usage(30)},
+		map[string]any{"timestamp": "2026-07-24T08:00:05Z", "type": "event_msg", "payload": map[string]any{"type": "task_complete"}},
+	})
+	store, err := openSessionStore(filepath.Join(t.TempDir(), "muninn.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	discovery, err := discoverJSONLSessions("Codex", []string{sessionsDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh, err := store.refresh(ctx, "codex", discovery, repositoryRoot, codexSessionProvider, ownershipCatalog{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generatedAt := time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)
+	since := generatedAt.Add(-24 * time.Hour)
+	indexed, err := store.analyze(ctx, "codex", []string{sessionsDir}, repositoryRoot, since, generatedAt, "", ownershipCatalog{}, refresh, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, err := analyzeCodexSessionsFilteredWithMetadata([]string{sessionsDir}, repositoryRoot, since, generatedAt, "", ownershipCatalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if direct.Outcomes.FullyObservedCompleted != 1 || direct.Outcomes.LeftCensoredCompleted != 0 {
+		t.Fatalf("direct outcomes=%#v", direct.Outcomes)
+	}
+	indexedJSON, _ := json.Marshal(indexed.Outcomes)
+	directJSON, _ := json.Marshal(direct.Outcomes)
+	if string(indexedJSON) != string(directJSON) {
+		t.Fatalf("indexed and direct outcomes differ:\nindexed=%s\ndirect=%s", indexedJSON, directJSON)
+	}
+}
+
+// A call still running when the window ends is tool time up to the span's
+// end, in both analysis paths, although its result lies after the window.
+//
+//	0 turn   10 call   20 token   40 token = window end   60 result
+func TestTimeLedgerCountsACallRunningAtTheWindowEndInBothAnalysisPaths(t *testing.T) {
+	sessionsDir := t.TempDir()
+	repositoryRoot := filepath.Join(t.TempDir(), "repository")
+	usage := func(total int) map[string]any {
+		return map[string]any{"type": "token_count", "info": map[string]any{"total_token_usage": map[string]any{
+			"input_tokens": total, "cached_input_tokens": 0, "output_tokens": 0, "total_tokens": total,
+		}}}
+	}
+	records := []any{
+		map[string]any{"timestamp": "2026-07-24T11:59:20Z", "type": "session_meta", "payload": map[string]any{"cwd": repositoryRoot}},
+		map[string]any{"timestamp": "2026-07-24T11:59:20Z", "type": "event_msg", "payload": map[string]any{"type": "task_started"}},
+		map[string]any{"timestamp": "2026-07-24T11:59:30Z", "type": "response_item", "payload": map[string]any{
+			"type": "function_call", "name": "exec_command", "call_id": "slow", "arguments": `{"cmd":"go test ./..."}`,
+		}},
+		map[string]any{"timestamp": "2026-07-24T11:59:40Z", "type": "event_msg", "payload": usage(10)},
+		map[string]any{"timestamp": "2026-07-24T12:00:00Z", "type": "event_msg", "payload": usage(20)},
+		map[string]any{"timestamp": "2026-07-24T12:00:20Z", "type": "response_item", "payload": map[string]any{
+			"type": "function_call_output", "call_id": "slow", "output": "ok",
+		}},
+	}
+	writeCodexSessionFixture(t, sessionsDir, "window-end", records)
+	store, err := openSessionStore(filepath.Join(t.TempDir(), "muninn.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	discovery, err := discoverJSONLSessions("Codex", []string{sessionsDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh, err := store.refresh(ctx, "codex", discovery, repositoryRoot, codexSessionProvider, ownershipCatalog{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generatedAt := time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)
+	since := generatedAt.Add(-24 * time.Hour)
+	indexed, err := store.analyze(ctx, "codex", []string{sessionsDir}, repositoryRoot, since, generatedAt, "", ownershipCatalog{}, refresh, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, err := analyzeCodexSessionsFilteredWithMetadata([]string{sessionsDir}, repositoryRoot, since, generatedAt, "", ownershipCatalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, ledger := range map[string]timeLedgerMetrics{"direct": direct.Summary.TimeLedger, "indexed": indexed.Summary.TimeLedger} {
+		if ledger.SpanSeconds != 40 || ledger.ToolSeconds != 30 || ledger.ModelSeconds != 10 {
+			t.Errorf("%s ledger: span=%d tool=%d model=%d", name, ledger.SpanSeconds, ledger.ToolSeconds, ledger.ModelSeconds)
+		}
+	}
+	if direct.Summary.ToolCalls != indexed.Summary.ToolCalls {
+		t.Errorf("tool calls differ: direct=%d indexed=%d", direct.Summary.ToolCalls, indexed.Summary.ToolCalls)
+	}
+}
+
+// The index keeps the Unblocked mark: a background notification that keeps
+// its launch as call time spans no tool time, in both analysis paths.
+//
+//	0 turn + launch A   1 A backgrounded   10 call B   20 A's notification   40 token
+func TestSessionStoreKeepsBackgroundNotificationsOutOfToolTime(t *testing.T) {
+	sessionsDir := t.TempDir()
+	repositoryRoot := filepath.Join(t.TempDir(), "repository")
+	writeCodexSessionFixture(t, sessionsDir, "notification", []any{
+		map[string]any{"timestamp": "2026-07-24T11:00:00Z", "type": "session_meta", "payload": map[string]any{"cwd": repositoryRoot}},
+	})
+	at := func(seconds int) time.Time { return time.Date(2026, 7, 24, 11, 0, seconds, 0, time.UTC) }
+	events := []normalizedSessionEvent{
+		{OccurredAt: at(0), Kind: sessionEventTurnStart, TurnTrigger: turnTriggerPerson},
+		{OccurredAt: at(0), Kind: sessionEventToolCall, ToolName: "exec_command"},
+		{OccurredAt: at(1), Kind: sessionEventToolOutput, ToolName: "exec_command", CallOccurredAt: at(0), OperationContinues: true},
+		{OccurredAt: at(10), Kind: sessionEventToolCall, ToolName: "exec_command"},
+		{OccurredAt: at(20), Kind: sessionEventToolOutput, ToolName: "wait", CallOccurredAt: at(0), Unblocked: true},
+		{OccurredAt: at(40), Kind: sessionEventToken, Tokens: normalizedTokenUsage{InputTokens: 10, TotalTokens: 10}},
+	}
+	for i := range events {
+		events[i].Sequence = i + 1
+	}
+	provider := codexSessionProvider
+	provider.normalize = func(string) (normalizedSession, error) {
+		return normalizedSession{CWD: repositoryRoot, Events: events}, nil
+	}
+	store, err := openSessionStore(filepath.Join(t.TempDir(), "muninn.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	discovery, err := discoverJSONLSessions("Codex", []string{sessionsDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh, err := store.refresh(ctx, "codex", discovery, repositoryRoot, provider, ownershipCatalog{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generatedAt := time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)
+	since := generatedAt.Add(-24 * time.Hour)
+	indexed, err := store.analyze(ctx, "codex", []string{sessionsDir}, repositoryRoot, since, generatedAt, "", ownershipCatalog{}, refresh, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, err := analyzeProviderSessions(provider, discovery, repositoryRoot, since, generatedAt, "", ownershipCatalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// tool 0-1 (A until backgrounded); B has no result yet.
+	for name, ledger := range map[string]timeLedgerMetrics{"direct": direct.Summary.TimeLedger, "indexed": indexed.Summary.TimeLedger} {
+		if ledger.SpanSeconds != 40 || ledger.ToolSeconds != 1 || ledger.ModelSeconds != 39 {
+			t.Errorf("%s ledger: span=%d tool=%d model=%d", name, ledger.SpanSeconds, ledger.ToolSeconds, ledger.ModelSeconds)
+		}
+	}
+}
+
+// Turn lifecycle state reaches the ledger the same way in both analysis
+// paths: token usage alone resumes no turn, a completion just before the
+// window means the window opens idle, and a later opener or tool call before
+// the window means it opens mid-turn.
+func TestTimeLedgerReadsTurnLifecycleTheSameInBothAnalysisPaths(t *testing.T) {
+	usage := func(total int) map[string]any {
+		return map[string]any{"type": "token_count", "info": map[string]any{"total_token_usage": map[string]any{
+			"input_tokens": total, "cached_input_tokens": 0, "output_tokens": 0, "total_tokens": total,
+		}}}
+	}
+	event := func(at string, payload map[string]any) map[string]any {
+		return map[string]any{"timestamp": at, "type": "event_msg", "payload": payload}
+	}
+	started := map[string]any{"type": "task_started"}
+	complete := map[string]any{"type": "task_complete"}
+	t.Run("repeated token snapshot", func(t *testing.T) {
+		// 0 usage   10 complete   11 same usage again   310 opener   320 complete
+		model, tool, waiting := timeLedgerInBothPaths(t, func(meta map[string]any) []any {
+			return []any{meta,
+				event("2026-07-24T11:00:00Z", usage(10)),
+				event("2026-07-24T11:00:10Z", complete),
+				event("2026-07-24T11:00:11Z", usage(10)),
+				event("2026-07-24T11:05:10Z", started),
+				event("2026-07-24T11:05:20Z", complete),
+			}
+		})
+		if model != 20 || tool != 0 || waiting != 300 {
+			t.Fatalf("model=%d tool=%d waiting=%d", model, tool, waiting)
+		}
+	})
+	t.Run("completion before the window", func(t *testing.T) {
+		// [before the window: usage, complete]   0 compaction   100 opener   110 complete
+		model, tool, waiting := timeLedgerInBothPaths(t, func(meta map[string]any) []any {
+			return []any{meta,
+				event("2026-07-23T10:00:00Z", usage(10)),
+				event("2026-07-23T10:00:10Z", complete),
+				event("2026-07-24T11:00:00Z", map[string]any{"type": "context_compacted"}),
+				event("2026-07-24T11:01:40Z", started),
+				event("2026-07-24T11:01:50Z", complete),
+			}
+		})
+		if model != 10 || tool != 0 || waiting != 100 {
+			t.Fatalf("model=%d tool=%d waiting=%d", model, tool, waiting)
+		}
+	})
+	t.Run("token snapshot after the last completion before the window", func(t *testing.T) {
+		// [before: usage, complete, same usage again]   0 compaction   100 opener   110 complete
+		model, tool, waiting := timeLedgerInBothPaths(t, func(meta map[string]any) []any {
+			return []any{meta,
+				event("2026-07-23T10:00:00Z", usage(10)),
+				event("2026-07-23T10:00:10Z", complete),
+				event("2026-07-23T10:00:11Z", usage(10)),
+				event("2026-07-24T11:00:00Z", map[string]any{"type": "context_compacted"}),
+				event("2026-07-24T11:01:40Z", started),
+				event("2026-07-24T11:01:50Z", complete),
+			}
+		})
+		if model != 10 || tool != 0 || waiting != 100 {
+			t.Fatalf("model=%d tool=%d waiting=%d", model, tool, waiting)
+		}
+	})
+	t.Run("tool call after the last completion before the window", func(t *testing.T) {
+		// [before: usage, complete, call, result]   0 compaction   20 complete
+		model, tool, waiting := timeLedgerInBothPaths(t, func(meta map[string]any) []any {
+			return []any{meta,
+				event("2026-07-23T10:00:00Z", usage(10)),
+				event("2026-07-23T10:00:10Z", complete),
+				map[string]any{"timestamp": "2026-07-23T10:00:20Z", "type": "response_item", "payload": map[string]any{
+					"type": "function_call", "name": "exec_command", "call_id": "resume", "arguments": `{"cmd":"go test ./..."}`,
+				}},
+				map[string]any{"timestamp": "2026-07-23T10:00:30Z", "type": "response_item", "payload": map[string]any{
+					"type": "function_call_output", "call_id": "resume", "output": "ok",
+				}},
+				event("2026-07-24T11:00:00Z", map[string]any{"type": "context_compacted"}),
+				event("2026-07-24T11:00:20Z", complete),
+			}
+		})
+		if model != 20 || tool != 0 || waiting != 0 {
+			t.Fatalf("model=%d tool=%d waiting=%d", model, tool, waiting)
+		}
+	})
+	t.Run("older history replayed after in-window activity", func(t *testing.T) {
+		// [before: call 1, complete 9]   20 compaction   [replayed: call 2]   40 opener   50 complete
+		call := func(at, id string) map[string]any {
+			return map[string]any{"timestamp": at, "type": "response_item", "payload": map[string]any{
+				"type": "function_call", "name": "exec_command", "call_id": id, "arguments": `{"cmd":"go test ./..."}`,
+			}}
+		}
+		model, tool, waiting := timeLedgerInBothPaths(t, func(meta map[string]any) []any {
+			return []any{meta,
+				call("2026-07-23T11:59:51Z", "first"),
+				event("2026-07-23T11:59:59Z", complete),
+				event("2026-07-24T11:00:00Z", map[string]any{"type": "context_compacted"}),
+				call("2026-07-23T11:59:52Z", "replayed"),
+				event("2026-07-24T11:00:20Z", started),
+				event("2026-07-24T11:00:30Z", complete),
+			}
+		})
+		if model != 10 || tool != 0 || waiting != 20 {
+			t.Fatalf("model=%d tool=%d waiting=%d", model, tool, waiting)
+		}
+	})
+	t.Run("opener after the last completion before the window", func(t *testing.T) {
+		// [before: usage, complete, opener]   0 compaction   10 complete   100 opener   110 complete
+		model, tool, waiting := timeLedgerInBothPaths(t, func(meta map[string]any) []any {
+			return []any{meta,
+				event("2026-07-23T10:00:00Z", usage(10)),
+				event("2026-07-23T10:00:10Z", complete),
+				event("2026-07-23T10:00:20Z", started),
+				event("2026-07-24T11:00:00Z", map[string]any{"type": "context_compacted"}),
+				event("2026-07-24T11:00:10Z", complete),
+				event("2026-07-24T11:01:40Z", started),
+				event("2026-07-24T11:01:50Z", complete),
+			}
+		})
+		if model != 20 || tool != 0 || waiting != 90 {
+			t.Fatalf("model=%d tool=%d waiting=%d", model, tool, waiting)
+		}
+	})
+}
+
+// timeLedgerInBothPaths analyzes one Codex fixture directly and through the
+// index, for the 24 hours before 2026-07-24T12:00Z, fails when the two
+// ledgers differ, and returns model, tool and total waiting seconds.
+func timeLedgerInBothPaths(t *testing.T, records func(meta map[string]any) []any) (int64, int64, int64) {
+	t.Helper()
+	sessionsDir := t.TempDir()
+	repositoryRoot := filepath.Join(t.TempDir(), "repository")
+	meta := map[string]any{"timestamp": "2026-07-23T09:00:00Z", "type": "session_meta", "payload": map[string]any{"cwd": repositoryRoot}}
+	writeCodexSessionFixture(t, sessionsDir, "lifecycle", records(meta))
+	store, err := openSessionStore(filepath.Join(t.TempDir(), "muninn.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	discovery, err := discoverJSONLSessions("Codex", []string{sessionsDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh, err := store.refresh(ctx, "codex", discovery, repositoryRoot, codexSessionProvider, ownershipCatalog{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generatedAt := time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)
+	since := generatedAt.Add(-24 * time.Hour)
+	indexed, err := store.analyze(ctx, "codex", []string{sessionsDir}, repositoryRoot, since, generatedAt, "", ownershipCatalog{}, refresh, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, err := analyzeCodexSessionsFilteredWithMetadata([]string{sessionsDir}, repositoryRoot, since, generatedAt, "", ownershipCatalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directJSON, _ := json.Marshal(direct.Summary.TimeLedger)
+	indexedJSON, _ := json.Marshal(indexed.Summary.TimeLedger)
+	if string(directJSON) != string(indexedJSON) {
+		t.Fatalf("ledgers differ:\ndirect=%s\nindexed=%s", directJSON, indexedJSON)
+	}
+	ledger := direct.Summary.TimeLedger
+	var waiting int64
+	for _, seconds := range ledger.WaitingSeconds {
+		waiting += seconds
+	}
+	return ledger.ModelSeconds, ledger.ToolSeconds, waiting
 }

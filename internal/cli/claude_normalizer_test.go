@@ -122,7 +122,7 @@ func TestParseClaudeSessionNormalizesEventsAndCountsUsageOncePerMessage(t *testi
 			lastTokens = event.Tokens
 		}
 	}
-	want := "tool_call:exec_command token: tool_call:apply_patch tool_output:exec_command tool_output:apply_patch token: complete: compaction:"
+	want := "turn_start: tool_call:exec_command token: tool_call:apply_patch tool_output:exec_command tool_output:apply_patch token: complete: compaction:"
 	if got := strings.Join(kinds, " "); got != want {
 		t.Fatalf("events=\n%s\nwant\n%s", got, want)
 	}

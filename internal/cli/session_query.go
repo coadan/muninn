@@ -87,7 +87,7 @@ func (store *sessionStore) queryProviderSessions(
 		events.input_tokens, events.cached_input_tokens,
 		events.uncached_input_tokens, events.output_tokens,
 		events.reasoning_tokens, events.total_tokens,
-		events.context_tokens, events.context_window_tokens, events.compaction_trigger, events.provider_cost_usd,
+		events.context_tokens, events.context_window_tokens, events.compaction_trigger, events.turn_trigger, events.unblocked, events.provider_cost_usd,
 		events.provider_api_duration_ms, events.provider_tool_duration_ms,
 		events.selector_digests,
 		events.owned_operations, events.bypassed_operations,
@@ -117,6 +117,15 @@ func (store *sessionStore) queryProviderSessions(
 		    JOIN events AS replayed
 		      ON replayed.session_id = starts.session_id AND replayed.sequence > starts.first_sequence
 		    WHERE replayed.occurred_at_ns < ?
+		    UNION ALL
+		    -- A result after the window closes a call made inside it; only
+		    -- the time ledger reads it, as in direct analysis.
+		    SELECT rowid FROM events
+		    WHERE kind = 'tool_output' AND occurred_at_ns > ?
+		      AND call_occurred_at_ns > 0 AND call_occurred_at_ns <= ?
+		      AND session_id IN (
+		        SELECT session_id FROM events WHERE occurred_at_ns >= ? AND occurred_at_ns <= ?
+		      )
 		  )
 		ORDER BY sessions.id, events.sequence`,
 		provider,
@@ -125,6 +134,10 @@ func (store *sessionStore) queryProviderSessions(
 		generatedAt.UnixNano(),
 		since.UnixNano(),
 		since.UnixNano(),
+		generatedAt.UnixNano(),
+		generatedAt.UnixNano(),
+		since.UnixNano(),
+		generatedAt.UnixNano(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query indexed sessions: %w", err)
@@ -143,6 +156,7 @@ func (store *sessionStore) queryProviderSessions(
 			occurredAtNS                  int64
 			callOccurredAtNS              int64
 			failed                        int
+			unblocked                     int
 			readSearch                    int
 			truncated                     int
 			selectorDigests               string
@@ -202,6 +216,8 @@ func (store *sessionStore) queryProviderSessions(
 			&event.ContextTokens,
 			&event.ContextWindowTokens,
 			&event.CompactionTrigger,
+			&event.TurnTrigger,
+			&unblocked,
 			&event.Cost.CostUSD,
 			&event.Cost.APIDurationMs,
 			&event.Cost.ToolDurationMs,
@@ -242,6 +258,7 @@ func (store *sessionStore) queryProviderSessions(
 			event.CallOccurredAt = time.Unix(0, callOccurredAtNS).UTC()
 		}
 		event.Failed = failed != 0
+		event.Unblocked = unblocked != 0
 		event.ReadSearch = readSearch != 0
 		event.GuidanceReadSucceeded = guidanceReadSucceeded != 0
 		event.Truncated = truncated != 0
@@ -348,10 +365,16 @@ func (store *sessionStore) analysisBoundaries(ctx context.Context, sessionID int
 		 ORDER BY sequence DESC LIMIT 1`,
 		selection + `WHERE session_id = ? AND kind = 'compaction' AND occurred_at_ns < ? AND sequence < ?
 		 ORDER BY sequence DESC LIMIT 1`,
+		// The time ledger reads the latest turn marker or tool call before the
+		// window, by time as direct analysis does: a completion there means
+		// the window opens idle.
+		selection + `WHERE session_id = ? AND kind IN ('turn_start', 'complete', 'tool_call') AND occurred_at_ns < ? AND sequence < ?
+		 ORDER BY occurred_at_ns DESC, sequence DESC LIMIT 1`,
 		// Episode censoring reads the last in-repository event before the
 		// window: a completion there means the first window task starts fresh.
+		// Turn openers are skipped, as direct analysis skips them.
 		selection + `WHERE session_id = ? AND in_repository_scope = 1 AND occurred_at_ns < ? AND sequence < ?
-		   AND kind <> 'provider_cost'
+		   AND kind NOT IN ('provider_cost', 'turn_start')
 		 ORDER BY sequence DESC LIMIT 1`,
 		// A later re-entry alone cannot establish context continuity. Retain
 		// the last foreground exit so an older sample cannot bridge a scope

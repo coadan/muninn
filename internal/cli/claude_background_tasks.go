@@ -297,6 +297,7 @@ func (tasks *claudeBackgroundTasks) notificationEvent(content json.RawMessage, a
 		GuidanceReadSucceeded: statusMatch[1] == "completed",
 		// The agent was not blocked on this result, so no wait is timed.
 		CallOccurredAt:                at,
+		Unblocked:                     true,
 		SelectorDigests:               shell.SelectorDigests,
 		CommandCandidates:             shell.CommandCandidates,
 		OperationAttributionAmbiguous: len(shell.CommandCandidates) > 1,

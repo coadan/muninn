@@ -17,7 +17,33 @@ const (
 	// sessionEventDelivery is a delivery the provider recorded outside a tool
 	// call, such as a pull request being opened. It carries no identifiers.
 	sessionEventDelivery = "delivery"
+	// sessionEventTurnStart marks a record that opens a turn, labelled with
+	// what woke the session (TurnTrigger). It only feeds the time ledger
+	// (session_time_ledger.go); task, skill and outcome accounting skip it.
+	sessionEventTurnStart = "turn_start"
 )
+
+// Turn triggers are the fixed vocabulary for what opened a turn. Adapters map
+// structured provider markers onto them and never keep prompt text.
+const (
+	turnTriggerPerson         = "person"
+	turnTriggerCIEvent        = "ci-event"
+	turnTriggerBackgroundTask = "background-task"
+	turnTriggerPeerSession    = "peer-session"
+	turnTriggerAgent          = "agent"
+	turnTriggerHarness        = "harness"
+	turnTriggerUnclassified   = "unclassified"
+)
+
+func normalizedTurnTrigger(trigger string) string {
+	switch trigger {
+	case turnTriggerPerson, turnTriggerCIEvent, turnTriggerBackgroundTask,
+		turnTriggerPeerSession, turnTriggerAgent, turnTriggerHarness:
+		return trigger
+	default:
+		return turnTriggerUnclassified
+	}
+}
 
 // normalizedSession is the provider-neutral boundary between ingestion and
 // storage/reporting. SourcePath and CWD are local index metadata only and must
@@ -41,18 +67,21 @@ type normalizedSession struct {
 }
 
 type normalizedSessionEvent struct {
-	Sequence                      int
-	OccurredAt                    time.Time
-	Kind                          string
-	ToolName                      string
-	Family                        string
-	Shape                         string
-	ReadSearch                    bool // The call's own command reads or searches at any step.
-	NestedToolContext             string
-	FirstFamily                   string
-	LastFamily                    string
-	ToolRound                     int
-	CallOccurredAt                time.Time
+	Sequence          int
+	OccurredAt        time.Time
+	Kind              string
+	ToolName          string
+	Family            string
+	Shape             string
+	ReadSearch        bool // The call's own command reads or searches at any step.
+	NestedToolContext string
+	FirstFamily       string
+	LastFamily        string
+	ToolRound         int
+	CallOccurredAt    time.Time
+	// Unblocked marks a tool result the agent was not waiting on, such as a
+	// background task's completion notification; it spans no tool time.
+	Unblocked                     bool
 	Failed                        bool
 	GuidanceReadSucceeded         bool // Positive adapter evidence, not merely absence of failure.
 	Refusal                       string
@@ -89,6 +118,7 @@ type normalizedSessionEvent struct {
 	ContextTokens       int64
 	ContextWindowTokens int64 // reported model window, not a compaction setting
 	CompactionTrigger   string
+	TurnTrigger         string // turn_start events only; one of the turnTrigger labels
 }
 
 // normalizedGuidanceArtifact is a privacy-safe identity for context loaded by

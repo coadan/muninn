@@ -47,6 +47,7 @@ type codexAggregateMetrics struct {
 	CompletedSessions            int                                          `json:"completedSessions"`
 	IncompleteSessions           int                                          `json:"incompleteSessions"`
 	DurationSeconds              int64                                        `json:"durationSeconds"`
+	TimeLedger                   timeLedgerMetrics                            `json:"timeLedger,omitzero"`
 	Compactions                  int                                          `json:"compactions"`
 	SessionsWithCompactions      int                                          `json:"sessionsWithCompactions"`
 	Tokens                       normalizedTokenUsage                         `json:"tokens"`
@@ -329,4 +330,6 @@ type codexSessionRecord struct {
 	TaskEpisodes                 []codexTaskEpisode
 	DiagnosticFailures           []diagnosticFailureEpisode
 	DiagnosticPasses             []normalizedDiagnosticObservation
+	TimeAccount                  sessionTimeAccount
+	TimeLedgerObserved           bool
 }

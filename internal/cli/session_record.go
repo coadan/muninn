@@ -66,6 +66,7 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 	// at or after the first in-window event, from which the index streams
 	// every event, so both analysis paths apply the same rule.
 	episodeActivitySeen := false
+	ledger := sessionTimeLedger{}
 	for _, event := range session.Events {
 		inRepositoryScope := repositoryScopeForEvent(event, session.CWD, workspaceRoot, &contextInRepositoryScope)
 		event = withoutContinuationCallAttribution(event)
@@ -87,16 +88,21 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 			continue
 		}
 		if event.OccurredAt.Before(since) {
+			ledger.observeBeforeWindow(event)
 			if event.Kind == sessionEventToken {
 				previousTokens = event.Tokens
 				hasPreviousTokens = true
 			}
-			if inRepositoryScope && !episodeActivitySeen {
+			if inRepositoryScope && !episodeActivitySeen && event.Kind != sessionEventTurnStart {
 				episode.LeftCensored = event.Kind != sessionEventComplete
 			}
 			continue
 		}
 		if event.OccurredAt.After(generatedAt) {
+			if inRepositoryScope && event.Kind == sessionEventToolOutput && !event.CallOccurredAt.After(generatedAt) {
+				// A call still running when the window ended was tool time.
+				ledger.observeLateResult(event)
+			}
 			continue
 		}
 		tokenIncrement := normalizedTokenUsage{}
@@ -112,6 +118,12 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 			skillUsage.observe(event, normalizedTokenUsage{})
 		}
 		if !inRepositoryScope {
+			// Work elsewhere still bounds this repository's gaps.
+			ledger.observe(event, false, contextInRepositoryScope)
+			continue
+		}
+		if event.Kind == sessionEventTurnStart {
+			ledger.observe(event, true, contextInRepositoryScope)
 			continue
 		}
 		if event.Kind == sessionEventDelivery {
@@ -190,6 +202,7 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 		if record.EndedAt.IsZero() || event.OccurredAt.After(record.EndedAt) {
 			record.EndedAt = event.OccurredAt
 		}
+		ledger.observe(event, true, contextInRepositoryScope)
 		lastEventKind = event.Kind
 		if event.Kind == sessionEventToolCall && len(event.Targets) == 0 {
 			// Relative targets resolve against the call's own working
@@ -504,6 +517,8 @@ func sessionRecordFromNormalized(session normalizedSession, workspaceRoot string
 			}
 		}
 	}
+	record.TimeAccount = ledger.account()
+	record.TimeLedgerObserved = ledger.observedInScope()
 	finishSkillLoadTask(&record, taskSkillLoads, taskSkillReloads)
 	skillUsage.finish(false)
 	record.SkillUsageAfterLoad = skillUsage.metrics

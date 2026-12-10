@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const sessionStoreSchemaVersion = 47
+const sessionStoreSchemaVersion = 48
 
 // The stored key binds the version to the table definitions, so an index built
 // from different DDL is rebuilt even when a change forgets the version bump.
@@ -78,6 +78,8 @@ var sessionStoreTableStatements = []string{
 		context_tokens INTEGER NOT NULL DEFAULT 0,
 		context_window_tokens INTEGER NOT NULL DEFAULT 0,
 		compaction_trigger TEXT NOT NULL DEFAULT '',
+		turn_trigger TEXT NOT NULL DEFAULT '',
+		unblocked INTEGER NOT NULL DEFAULT 0,
 		provider_cost_usd REAL NOT NULL DEFAULT 0,
 		provider_api_duration_ms INTEGER NOT NULL DEFAULT 0,
 		provider_tool_duration_ms INTEGER NOT NULL DEFAULT 0,

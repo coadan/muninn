@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -301,5 +302,36 @@ func assertCodexMCPNameDropped(t *testing.T, tool string, call map[string]any) {
 		if len(event.SelectorDigests) == 0 || event.SelectorDigests[0] != ownershipSelectorDigest("tool", tool) {
 			t.Fatalf("raw-name ownership selector lost: %#v", event.SelectorDigests)
 		}
+	}
+}
+
+func TestParseCodexTaskStartOpensATurnLabelledByWhoStartedIt(t *testing.T) {
+	started := func(timestamp string, attribution any) map[string]any {
+		return map[string]any{
+			"timestamp": timestamp,
+			"type":      "event_msg",
+			"payload":   map[string]any{"type": "task_started", "turn_attribution": attribution},
+		}
+	}
+	sessionPath := writeCodexSessionFixture(t, t.TempDir(), "turns", []any{
+		started("2026-07-29T08:00:00Z", map[string]any{"initiating_agent_path": nil}),
+		started("2026-07-29T08:00:01Z", map[string]any{"initiating_agent_path": "/root/SENTINEL_AGENT_PATH"}),
+		started("2026-07-29T08:00:02Z", nil),
+	})
+	session, err := parseCodexNormalizedSession(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var triggers []string
+	for _, event := range session.Events {
+		if event.Kind == sessionEventTurnStart {
+			triggers = append(triggers, event.TurnTrigger)
+		}
+	}
+	if got := strings.Join(triggers, " "); got != "unclassified agent unclassified" {
+		t.Fatalf("triggers=%s", got)
+	}
+	if strings.Contains(fmt.Sprintf("%#v", session), "SENTINEL_AGENT_PATH") {
+		t.Fatal("normalized session kept the initiating agent path")
 	}
 }
